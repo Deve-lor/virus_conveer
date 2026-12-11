@@ -69,13 +69,27 @@ class AppConfig:
     yt_category_id: str = "22"
     yt_daily_upload_limit: int = 6
 
+    @staticmethod
+    def _normalize_source_url(url: str) -> str:
+        clean = url.strip().rstrip("/")
+        if not clean.startswith("http"):
+            return clean
+        # Если указан голый канал (/@name, /channel/ID, /c/name, /user/name) без /videos или /playlist
+        if "youtube.com/" in clean and "list=" not in clean and "watch?" not in clean:
+            parts = clean.split("youtube.com/", 1)[1].split("/")
+            if len(parts) == 1 and parts[0].startswith("@"):
+                return f"{clean}/videos"
+            if len(parts) == 2 and parts[0] in {"channel", "c", "user"}:
+                return f"{clean}/videos"
+        return clean
+
     def resolve_source_targets(self) -> list[str]:
         """Возвращает список URL каналов/плейлистов и ytsearch-запросов для yt-dlp."""
         targets: list[str] = []
         for raw in self.yt_source_url.split(","):
             item = raw.strip()
             if item:
-                targets.append(item)
+                targets.append(self._normalize_source_url(item))
 
         for raw in self.yt_search_query.split(","):
             query = raw.strip()

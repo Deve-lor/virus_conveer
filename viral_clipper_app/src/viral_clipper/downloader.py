@@ -109,6 +109,8 @@ class VideoDownloader:
         download_dir.mkdir(parents=True, exist_ok=True)
         cookie_file = self._prepare_cookie_file(download_dir)
         bot_blocked = False
+        download_errors: list[str] = []
+        handled_or_skipped = 0
 
         try:
             candidates = self._fetch_candidate_entries(cookie_file)
@@ -119,6 +121,7 @@ class VideoDownloader:
             for entry in candidates:
                 video_id = str(entry["id"])
                 if self.state.is_processed(video_id):
+                    handled_or_skipped += 1
                     continue
 
                 raw_url = entry.get("url") or entry.get("webpage_url") or ""
@@ -128,30 +131,48 @@ class VideoDownloader:
                     else f"https://www.youtube.com/watch?v={video_id}"
                 )
 
+                effective_cookie_file = cookie_file
                 probe_opts = {
-                    **self._base_ydl_opts(cookie_file),
+                    **self._base_ydl_opts(effective_cookie_file),
                     "skip_download": True,
                 }
+                meta = None
                 try:
                     with yt_dlp.YoutubeDL(probe_opts) as ydl:
                         meta = ydl.extract_info(video_url, download=False)
                 except yt_dlp.utils.DownloadError as exc:
                     msg = str(exc)
-                    if "not a bot" in msg or "Sign in to confirm" in msg:
-                        bot_blocked = True
-                    logger.warning("Пропуск недоступного видео %s: %s", video_id, msg)
-                    continue
+                    if effective_cookie_file is not None and "content isn" in msg.lower():
+                        logger.warning(
+                            "Cookies отклонены для %s (%s). Пробуем запрос без cookies...",
+                            video_id,
+                            msg,
+                        )
+                        try:
+                            with yt_dlp.YoutubeDL({**self._base_ydl_opts(None), "skip_download": True}) as ydl:
+                                meta = ydl.extract_info(video_url, download=False)
+                            effective_cookie_file = None
+                        except yt_dlp.utils.DownloadError as fallback_exc:
+                            msg = str(fallback_exc)
+                    if meta is None:
+                        if "not a bot" in msg or "Sign in to confirm" in msg:
+                            bot_blocked = True
+                        download_errors.append(f"{video_id}: {msg}")
+                        logger.warning("Пропуск недоступного видео %s: %s", video_id, msg)
+                        continue
 
                 if not meta:
                     continue
 
                 title = str(meta.get("title") or video_id)
                 if meta.get("is_live"):
+                    handled_or_skipped += 1
                     logger.info("Пропуск активной трансляции: %s (%s)", title, video_id)
                     continue
 
                 duration = float(meta.get("duration") or 0.0)
                 if duration < self.config.min_video_duration_sec:
+                    handled_or_skipped += 1
                     logger.info(
                         "Пропуск короткого ролика (%.1f < %.1f сек): %s (%s)",
                         duration,
@@ -163,6 +184,7 @@ class VideoDownloader:
                     continue
 
                 if duration > self.config.max_video_duration_sec:
+                    handled_or_skipped += 1
                     logger.warning(
                         "Пропуск видео длиннее 3 часов (%.1f сек): %s (%s)",
                         duration,
@@ -175,7 +197,7 @@ class VideoDownloader:
                 logger.info("Скачивание нового видео: %s (%s, %.1f сек)", title, video_id, duration)
                 output_template = str(download_dir / f"{video_id}.%(ext)s")
                 dl_opts = {
-                    **self._base_ydl_opts(cookie_file),
+                    **self._base_ydl_opts(effective_cookie_file),
                     "format": "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b",
                     "merge_output_format": "mp4",
                     "outtmpl": output_template,
@@ -190,6 +212,7 @@ class VideoDownloader:
                     msg = str(exc)
                     if "not a bot" in msg or "Sign in to confirm" in msg:
                         bot_blocked = True
+                    download_errors.append(f"{video_id}: {msg}")
                     logger.warning("Ошибка скачивания видео %s (%s): %s", video_id, title, msg)
                     continue
 
@@ -209,7 +232,15 @@ class VideoDownloader:
 
                 raise DownloadError(
                     "YouTube заблокировал IP-адрес раннера («Sign in to confirm you're not a bot»). "
-                    "Экспортируйте cookies YouTube в формате Netscape и добавьте их в GitHub Secret YT_COOKIES."
+                    "Экспортируйте свежие cookies YouTube в формате Netscape и добавьте их в GitHub Secret YT_COOKIES."
+                )
+
+            if download_errors and handled_or_skipped == 0:
+                from .exceptions import DownloadError
+
+                raise DownloadError(
+                    f"Не удалось скачать ни одно из {len(download_errors)} видео. "
+                    f"Первая ошибка: {download_errors[0]}"
                 )
 
             return None

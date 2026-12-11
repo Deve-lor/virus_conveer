@@ -1,6 +1,6 @@
 {
-  "name": "",
-  "description": "",
+  "name": "Viral Clipper Studio",
+  "description": "Веб-консоль мониторинга GitHub Actions, локального запуска конвейера нарезки коротких видео и предпросмотра клипов 9:16.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

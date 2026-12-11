@@ -51,6 +51,24 @@ class ConfigTests(unittest.TestCase):
             ],
         )
 
+    def test_normalize_channel_urls_appends_videos_tab(self) -> None:
+        self.assertEqual(
+            AppConfig._normalize_source_url("https://www.youtube.com/@TheBrainDit/"),
+            "https://www.youtube.com/@TheBrainDit/videos",
+        )
+        self.assertEqual(
+            AppConfig._normalize_source_url("https://www.youtube.com/channel/UC12345"),
+            "https://www.youtube.com/channel/UC12345/videos",
+        )
+        self.assertEqual(
+            AppConfig._normalize_source_url("https://www.youtube.com/@TheBrainDit/streams"),
+            "https://www.youtube.com/@TheBrainDit/streams",
+        )
+        self.assertEqual(
+            AppConfig._normalize_source_url("https://www.youtube.com/playlist?list=PL123"),
+            "https://www.youtube.com/playlist?list=PL123",
+        )
+
 
 class StateStoreTests(unittest.TestCase):
     def test_state_persists_videos_and_youtube_quota(self) -> None:
