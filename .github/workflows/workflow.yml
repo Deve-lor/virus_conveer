@@ -5,6 +5,11 @@ on:
     # Ежедневный запуск в 09:00 UTC (12:00 MSK)
     - cron: "0 9 * * *"
   workflow_dispatch:
+    inputs:
+      settings_json:
+        description: "JSON настроек нарезки из веб-панели (опционально)"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -60,9 +65,10 @@ jobs:
         env:
           YT_SOURCE_URL: ${{ secrets.YT_SOURCE_URL }}
           YT_SEARCH_QUERY: ${{ secrets.YT_SEARCH_QUERY }}
+          CLIPPER_SETTINGS_JSON: ${{ inputs.settings_json }}
         run: |
-          if [ -z "$YT_SOURCE_URL" ] && [ -z "$YT_SEARCH_QUERY" ]; then
-            echo "::error::Не заданы секреты YT_SOURCE_URL и YT_SEARCH_QUERY. Добавьте хотя бы один в Settings -> Secrets and variables -> Actions."
+          if [ -z "$YT_SOURCE_URL" ] && [ -z "$YT_SEARCH_QUERY" ] && [ -z "$CLIPPER_SETTINGS_JSON" ] && [ ! -f clipper_settings.json ]; then
+            echo "::error::Не заданы секреты YT_SOURCE_URL / YT_SEARCH_QUERY и нет настроек из панели."
             exit 1
           fi
 
@@ -72,6 +78,7 @@ jobs:
           YT_SOURCE_URL: ${{ secrets.YT_SOURCE_URL }}
           YT_SEARCH_QUERY: ${{ secrets.YT_SEARCH_QUERY }}
           YT_COOKIES: ${{ secrets.YT_COOKIES }}
+          CLIPPER_SETTINGS_JSON: ${{ inputs.settings_json }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           TG_TOKEN: ${{ secrets.TG_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
@@ -80,9 +87,6 @@ jobs:
           YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
           YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
-          WHISPER_MODEL: "small"
-          MAX_CLIPS: "5"
-          MAX_VIDEOS_PER_RUN: "1"
         run: |
           python -m viral_clipper
 

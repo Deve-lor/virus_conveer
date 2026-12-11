@@ -1,4 +1,41 @@
-export type DashboardTab = 'actions' | 'local' | 'clips' | 'history';
+export type DashboardTab = 'actions' | 'local' | 'clips' | 'history' | 'settings';
+
+export type SelectionMode = 'ai' | 'even';
+export type SubtitleHighlightColor = 'gold' | 'green' | 'cyan' | 'white';
+export type CropPosition = 'center' | 'top' | 'bottom';
+export type VideoPreset = 'ultrafast' | 'fast' | 'medium';
+export type WhisperModelSize = 'tiny' | 'base' | 'small' | 'medium';
+export type WhisperLanguage = 'auto' | 'ru' | 'en';
+export type YouTubePrivacyStatus = 'public' | 'unlisted' | 'private';
+
+export interface ClipperSettings {
+  ytSourceUrl: string;
+  ytSearchQuery: string;
+  minVideoDurationMin: number;
+  maxVideoDurationMin: number;
+  playlistScanLimit: number;
+  maxVideosPerRun: number;
+  selectionMode: SelectionMode;
+  customPromptHint: string;
+  maxClips: number;
+  minClipSec: number;
+  maxClipSec: number;
+  fallbackClipSec: number;
+  enableSubtitles: boolean;
+  wordsPerChunk: number;
+  subtitleFontSize: number;
+  subtitleHighlightColor: SubtitleHighlightColor;
+  cropPosition: CropPosition;
+  videoPreset: VideoPreset;
+  videoCrf: number;
+  whisperModel: WhisperModelSize;
+  whisperLanguage: WhisperLanguage;
+  publishTelegram: boolean;
+  publishVk: boolean;
+  publishYoutube: boolean;
+  ytPrivacyStatus: YouTubePrivacyStatus;
+  ytDailyUploadLimit: number;
+}
 
 export interface WorkflowRunItem {
   id: number;

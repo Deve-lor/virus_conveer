@@ -142,22 +142,27 @@ class ViralClipPicker:
         video_title: str,
         video_duration: float,
     ) -> list[ClipSpec]:
-        """Возвращает до `config.max_clips` (не более 5) выровненных клипов.
+        """Возвращает до `config.max_clips` (не более 10) выровненных клипов.
 
-        При сбое сети, квоты или невалидном JSON автоматически переключается на
-        равномерную нарезку кусками по ~45 сек.
+        При режиме `even`, сбое сети, квоты или невалидном JSON переключается на
+        равномерную нарезку кусками заданной длины.
         """
-        max_clips = max(1, min(self.config.max_clips, 5))
+        max_clips = max(1, min(self.config.max_clips, 10))
         sentences = build_sentences(transcript)
 
-        if not self.config.groq_api_key or not sentences:
+        if self.config.selection_mode == "even" or not self.config.groq_api_key or not sentences:
             return self._fallback_even_clips(sentences, video_title, video_duration, max_clips)
+
+        min_sec = int(round(self.config.min_clip_sec))
+        max_sec = int(round(self.config.max_clip_sec))
+        hint_line = f"\nДополнительное требование редакции: {self.config.custom_prompt_hint}" if self.config.custom_prompt_hint else ""
 
         transcript_text = self._format_transcript(sentences)
         system_prompt = (
             "Ты — редактор виральных коротких видео (TikTok, Reels, Shorts). "
-            "Найди в транскрипте от 3 до 5 самых цепляющих фрагментов длительностью строго от 30 до 58 секунд: "
+            f"Найди в транскрипте до {max_clips} самых цепляющих фрагментов длительностью строго от {min_sec} до {max_sec} секунд: "
             "провокационные вопросы, яркие эмоции, конфликты, сильные тезисы. "
+            f"{hint_line}\n"
             "Отвечай ТОЛЬКО строгим JSON-объектом:\n"
             '{"clips": [{"start": 12.5, "end": 54.0, "title": "...", "description": "...", "hashtags": ["#...", "#..."]}]}\n'
             "Тайминги start и end должны быть числами float в секундах и совпадать с границами предложений."
@@ -165,7 +170,7 @@ class ViralClipPicker:
         user_prompt = (
             f"Название видео: {video_title}\n"
             f"Длительность: {video_duration:.2f} сек\n"
-            f"Выбери до {max_clips} фрагментов (30–58 сек каждый).\n\n"
+            f"Выбери до {max_clips} фрагментов ({min_sec}–{max_sec} сек каждый).\n\n"
             f"ТРАНСКРИПТ:\n{transcript_text}"
         )
 
@@ -230,6 +235,7 @@ class ViralClipPicker:
         if not isinstance(items, list) or not items:
             raise ValueError("Список клипов в JSON пуст.")
 
+        max_allowed = max(60.0, self.config.max_clip_sec + 1.0)
         validated: list[ClipSpec] = []
         for item in items:
             if not isinstance(item, dict):
@@ -249,7 +255,7 @@ class ViralClipPicker:
                 fallback_sec=self.config.fallback_clip_sec,
             )
             duration = end_sec - start_sec
-            if duration < self.config.min_clip_sec or duration > 60.0:
+            if duration < self.config.min_clip_sec or duration > max_allowed:
                 continue
             if _has_heavy_overlap(start_sec, end_sec, validated):
                 continue
@@ -274,7 +280,7 @@ class ViralClipPicker:
                 break
 
         if not validated:
-            raise ValueError("Ни один из фрагментов не прошёл проверку длительности 30–60 сек.")
+            raise ValueError("Ни один из фрагментов не прошёл проверку заданной длительности клипа.")
         return validated
 
     def _fallback_even_clips(

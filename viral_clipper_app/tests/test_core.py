@@ -23,16 +23,49 @@ from viral_clipper.viral_picker import (
 
 
 class ConfigTests(unittest.TestCase):
-    def test_from_env_clamps_max_clips_to_five(self) -> None:
+    def test_from_env_clamps_max_clips_to_ten(self) -> None:
         env = {
             "YT_SOURCE_URL": "https://www.youtube.com/@test/videos",
-            "MAX_CLIPS": "12",
+            "MAX_CLIPS": "15",
             "MAX_VIDEOS_PER_RUN": "2",
         }
         with patch.dict(os.environ, env, clear=True):
             cfg = AppConfig.from_env(load_dotenv_file=False)
-        self.assertEqual(cfg.max_clips, 5)
+        self.assertEqual(cfg.max_clips, 10)
         self.assertEqual(cfg.max_videos_per_run, 2)
+
+    def test_from_env_reads_settings_json_and_override(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            settings_path = Path(tmp) / "clipper_settings.json"
+            settings_path.write_text(
+                json.dumps(
+                    {
+                        "ytSourceUrl": "https://www.youtube.com/@TheBrainDit",
+                        "maxClips": 7,
+                        "selectionMode": "even",
+                        "cropPosition": "top",
+                        "subtitleHighlightColor": "green",
+                        "publishYoutube": False,
+                        "whisperModel": "base",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            env = {
+                "SETTINGS_FILE": str(settings_path),
+                "CLIPPER_SETTINGS_JSON": json.dumps({"maxClips": 4, "videoPreset": "ultrafast"}),
+            }
+            with patch.dict(os.environ, env, clear=True):
+                cfg = AppConfig.from_env(load_dotenv_file=False)
+
+        self.assertEqual(cfg.yt_source_url, "https://www.youtube.com/@TheBrainDit")
+        self.assertEqual(cfg.max_clips, 4)
+        self.assertEqual(cfg.selection_mode, "even")
+        self.assertEqual(cfg.crop_position, "top")
+        self.assertEqual(cfg.subtitle_highlight_color, "green")
+        self.assertEqual(cfg.publish_youtube, False)
+        self.assertEqual(cfg.whisper_model, "base")
+        self.assertEqual(cfg.video_preset, "ultrafast")
 
     def test_resolve_source_targets_supports_urls_and_search_queries(self) -> None:
         env = {

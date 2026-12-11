@@ -3,14 +3,17 @@ import { ActionsMonitorView } from './components/ActionsMonitorView.tsx';
 import { ClipsGalleryView } from './components/ClipsGalleryView.tsx';
 import { HistoryAndLogsView } from './components/HistoryAndLogsView.tsx';
 import { LocalRunnerView } from './components/LocalRunnerView.tsx';
+import { SettingsView } from './components/SettingsView.tsx';
 import { Sidebar } from './components/Sidebar.tsx';
 import type {
+  ClipperSettings,
   DashboardTab,
   GitHubOverviewResponse,
   GitHubRunDetailsResponse,
   LocalStatusResponse,
 } from './types/dashboard.ts';
 import { isValidRepoSlug } from './utils/formatters.ts';
+import { DEFAULT_CLIPPER_SETTINGS, sanitizeClipperSettings } from './utils/settings.ts';
 
 const DEFAULT_REPO = 'Deve-lor/virus_conveer';
 
@@ -30,12 +33,21 @@ export default function App() {
   const [localStatus, setLocalStatus] = useState<LocalStatusResponse | null>(null);
   const [localActionError, setLocalActionError] = useState<string | null>(null);
 
+  const [settings, setSettings] = useState<ClipperSettings>(DEFAULT_CLIPPER_SETTINGS);
+  const [settingsLoading, setSettingsLoading] = useState(true);
+  const [settingsSaving, setSettingsSaving] = useState(false);
+  const [settingsSyncingGitHub, setSettingsSyncingGitHub] = useState(false);
+  const [hasGitHubToken, setHasGitHubToken] = useState(false);
+  const [settingsNotice, setSettingsNotice] = useState<string | null>(null);
+  const [settingsError, setSettingsError] = useState<string | null>(null);
+
   const fetchOverview = useCallback(async (repo: string) => {
     setOverviewLoading(true);
     try {
       const resp = await fetch(`/api/github/overview?repo=${encodeURIComponent(repo)}`);
       const data = (await resp.json()) as GitHubOverviewResponse;
       setOverview(data);
+      setHasGitHubToken(Boolean(data.canDispatch));
       if (data.runs.length > 0) {
         setSelectedRunId((prev) =>
           prev && data.runs.some((r) => r.id === prev) ? prev : data.runs[0].id,
@@ -85,6 +97,22 @@ export default function App() {
     }
   }, []);
 
+  const fetchSettings = useCallback(async () => {
+    setSettingsLoading(true);
+    try {
+      const resp = await fetch('/api/settings');
+      if (resp.ok) {
+        const data = (await resp.json()) as { settings: ClipperSettings; hasGitHubToken?: boolean };
+        setSettings(sanitizeClipperSettings(data.settings));
+        setHasGitHubToken(Boolean(data.hasGitHubToken));
+      }
+    } catch {
+      // Используем значения по умолчанию
+    } finally {
+      setSettingsLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     void fetchOverview(activeRepo);
   }, [activeRepo, fetchOverview]);
@@ -99,7 +127,8 @@ export default function App() {
 
   useEffect(() => {
     void fetchLocalStatus();
-  }, [fetchLocalStatus]);
+    void fetchSettings();
+  }, [fetchLocalStatus, fetchSettings]);
 
   const hasActiveRun = (overview?.runs ?? []).some(
     (r) => r.status === 'in_progress' || r.status === 'queued',
@@ -145,20 +174,80 @@ export default function App() {
       const resp = await fetch('/api/github/dispatch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ repo: activeRepo }),
+        body: JSON.stringify({ repo: activeRepo, settings: sanitizeClipperSettings(settings) }),
       });
-      const data = (await resp.json()) as { ok?: boolean; error?: string };
+      const data = (await resp.json()) as { ok?: boolean; error?: string; note?: string };
       if (!resp.ok) {
         setDispatchNotice(data.error ?? 'Не удалось запустить workflow через API.');
         return;
       }
-      setDispatchNotice('Запрос на запуск отправлен в GitHub Actions. Обновляем список...');
+      setDispatchNotice(
+        data.note ?? 'Запрос на запуск с выбранными настройками отправлен в GitHub Actions. Обновляем список...',
+      );
       window.setTimeout(() => {
         void fetchOverview(activeRepo);
       }, 2500);
     } catch {
       setDispatchNotice('Ошибка соединения при отправке запроса в GitHub.');
     }
+  };
+
+  const handleSaveSettings = async () => {
+    setSettingsNotice(null);
+    setSettingsError(null);
+    setSettingsSaving(true);
+    try {
+      const clean = sanitizeClipperSettings(settings);
+      const resp = await fetch('/api/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(clean),
+      });
+      const data = (await resp.json()) as { ok?: boolean; settings?: ClipperSettings; error?: string };
+      if (!resp.ok || !data.settings) {
+        setSettingsError(data.error ?? 'Не удалось сохранить настройки.');
+        return;
+      }
+      setSettings(data.settings);
+      setSettingsNotice('Настройки сохранены. Они сразу действуют для локального запуска и при нажатии «Запустить на GitHub».');
+    } catch {
+      setSettingsError('Ошибка соединения при сохранении настроек.');
+    } finally {
+      setSettingsSaving(false);
+    }
+  };
+
+  const handleSyncGitHubSettings = async () => {
+    setSettingsNotice(null);
+    setSettingsError(null);
+    setSettingsSyncingGitHub(true);
+    try {
+      const clean = sanitizeClipperSettings(settings);
+      const resp = await fetch('/api/github/sync-settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ repo: activeRepo, settings: clean }),
+      });
+      const data = (await resp.json()) as { ok?: boolean; settings?: ClipperSettings; error?: string };
+      if (!resp.ok) {
+        setSettingsError(data.error ?? 'Не удалось записать настройки в репозиторий GitHub.');
+        return;
+      }
+      if (data.settings) {
+        setSettings(data.settings);
+      }
+      setSettingsNotice(`Настройки сохранены локально и записаны в репозиторий ${activeRepo} (clipper_settings.json).`);
+    } catch {
+      setSettingsError('Ошибка соединения при синхронизации с GitHub.');
+    } finally {
+      setSettingsSyncingGitHub(false);
+    }
+  };
+
+  const handleResetSettings = () => {
+    setSettingsNotice(null);
+    setSettingsError(null);
+    setSettings({ ...DEFAULT_CLIPPER_SETTINGS });
   };
 
   const handleStartLocal = async (mode: 'pipeline' | 'tests') => {
@@ -192,6 +281,7 @@ export default function App() {
 
   const tabTitles: Record<DashboardTab, string> = {
     actions: 'Запуски Actions',
+    settings: 'Настройки нарезки',
     local: 'Локальный запуск',
     clips: 'Клипы 9:16',
     history: 'Видео и ошибки',
@@ -248,6 +338,27 @@ export default function App() {
               }}
               onDispatch={() => void handleDispatchGitHub()}
               dispatchNotice={dispatchNotice}
+            />
+          )}
+
+          {activeTab === 'settings' && (
+            <SettingsView
+              settings={settings}
+              loading={settingsLoading}
+              saving={settingsSaving}
+              syncingGitHub={settingsSyncingGitHub}
+              hasGitHubToken={hasGitHubToken}
+              repoSlug={activeRepo}
+              notice={settingsNotice}
+              error={settingsError}
+              onChange={(next) => {
+                setSettingsNotice(null);
+                setSettingsError(null);
+                setSettings(next);
+              }}
+              onSave={() => void handleSaveSettings()}
+              onSyncGitHub={() => void handleSyncGitHubSettings()}
+              onReset={handleResetSettings}
             />
           )}
 

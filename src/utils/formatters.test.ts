@@ -2,9 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   describeRunStatus,
+  estimateGitHubRunProgress,
+  estimateLocalRunProgress,
   filterProcessedVideos,
   formatBytes,
   formatDurationSec,
+  formatSecondsCompact,
   isValidRepoSlug,
   parseProcessedStateJson,
   pluralizeRuns,
@@ -23,10 +26,11 @@ test('isValidRepoSlug accepts owner/repo and rejects invalid paths', () => {
   assert.equal(isValidRepoSlug('https://github.com/a/b'), false);
 });
 
-test('formatDurationSec formats seconds and minutes cleanly', () => {
+test('formatDurationSec and formatSecondsCompact format seconds, minutes, and hours cleanly', () => {
   assert.equal(formatDurationSec('2026-12-11T09:00:00Z', '2026-12-11T09:00:45Z'), '45 с');
   assert.equal(formatDurationSec('2026-12-11T09:00:00Z', '2026-12-11T09:02:15Z'), '2 м 15 с');
   assert.equal(formatDurationSec(null, null), '—');
+  assert.equal(formatSecondsCompact(3665), '1 ч 1 м');
 });
 
 test('formatBytes renders B, KB, and MB in Russian', () => {
@@ -58,3 +62,67 @@ test('parseProcessedStateJson sorts newest first and extracts YouTube quota', ()
   assert.equal(onlyDone.length, 1);
   assert.equal(onlyDone[0].id, 'old1');
 });
+
+test('estimateGitHubRunProgress computes elapsed and remaining estimates with and without history', () => {
+  const start = '2026-12-11T09:00:00Z';
+  const now = Date.parse('2026-12-11T09:05:00Z');
+  const jobs = [
+    {
+      steps: [
+        { number: 1, name: 'Checkout repository', status: 'completed', conclusion: 'success' },
+        { number: 8, name: 'Run modular viral clipper pipeline', status: 'in_progress', conclusion: null },
+        { number: 9, name: 'Persist processed.json state', status: 'queued', conclusion: null },
+        { number: 10, name: 'Upload TikTok & Instagram clips artifact', status: 'queued', conclusion: null },
+      ],
+    },
+  ];
+
+  const withHistory = estimateGitHubRunProgress(
+    { status: 'in_progress', created_at: start, run_started_at: start },
+    jobs,
+    [
+      {
+        status: 'completed',
+        conclusion: 'success',
+        created_at: '2026-12-10T09:00:00Z',
+        run_started_at: '2026-12-10T09:00:00Z',
+        updated_at: '2026-12-10T09:15:00Z',
+      },
+    ],
+    now,
+  );
+  assert.equal(withHistory.active, true);
+  assert.equal(withHistory.elapsedText, '5 м 0 с');
+  assert.equal(withHistory.remainingText, '~10 м 0 с');
+  assert.equal(withHistory.progressPct, 33);
+
+  const withoutHistory = estimateGitHubRunProgress(
+    { status: 'in_progress', created_at: start, run_started_at: start },
+    jobs,
+    [],
+    now,
+  );
+  assert.equal(withoutHistory.remainingText, '~8–30 м');
+});
+
+test('estimateLocalRunProgress parses video duration and pipeline stage from logs', () => {
+  const start = '2026-12-11T09:00:00Z';
+  const now = Date.parse('2026-12-11T09:02:00Z');
+  const est = estimateLocalRunProgress(
+    {
+      running: true,
+      activeMode: 'pipeline',
+      startedAt: start,
+      logs: [
+        'Скачивание нового видео: Тест (abc123, 1000.0 сек)',
+        'Загрузка модели faster-whisper (small, cpu/int8)...',
+      ],
+    },
+    now,
+  );
+  assert.equal(est.active, true);
+  assert.equal(est.elapsedText, '2 м 0 с');
+  assert.equal(est.stageLabel, 'Распознавание речи (Whisper)');
+  assert.equal(est.remainingText, '~8 м 20 с');
+});
+

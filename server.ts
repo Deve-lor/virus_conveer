@@ -8,16 +8,19 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
 import type {
+  ClipperSettings,
   EnvIntegrationStatus,
   GitHubOverviewResponse,
   LocalClipFile,
   LocalStatusResponse,
 } from './src/types/dashboard.ts';
 import { isValidRepoSlug, parseProcessedStateJson } from './src/utils/formatters.ts';
+import { DEFAULT_CLIPPER_SETTINGS, sanitizeClipperSettings } from './src/utils/settings.ts';
 
 const PORT = 3000;
 const DEFAULT_REPO = 'Deve-lor/virus_conveer';
 const PYTHON_APP_DIR = path.resolve(process.cwd(), 'viral_clipper_app');
+const SETTINGS_FILE_PATH = path.join(PYTHON_APP_DIR, 'clipper_settings.json');
 
 const INTEGRATION_KEYS: Array<{ key: string; label: string }> = [
   { key: 'YT_SOURCE_URL', label: 'YouTube источник (канал/плейлист)' },
@@ -193,6 +196,25 @@ function readFailedPostings(): string[] {
   }
 }
 
+function readLocalSettings(): ClipperSettings {
+  if (!fs.existsSync(SETTINGS_FILE_PATH)) {
+    return { ...DEFAULT_CLIPPER_SETTINGS };
+  }
+  try {
+    const raw = JSON.parse(fs.readFileSync(SETTINGS_FILE_PATH, 'utf-8'));
+    return sanitizeClipperSettings(raw);
+  } catch {
+    return { ...DEFAULT_CLIPPER_SETTINGS };
+  }
+}
+
+function writeLocalSettings(settings: ClipperSettings): ClipperSettings {
+  const sanitized = sanitizeClipperSettings(settings);
+  fs.mkdirSync(PYTHON_APP_DIR, { recursive: true });
+  fs.writeFileSync(SETTINGS_FILE_PATH, JSON.stringify(sanitized, null, 2) + '\n', 'utf-8');
+  return sanitized;
+}
+
 async function startServer(): Promise<void> {
   const app = express();
   app.use(express.json());
@@ -285,6 +307,71 @@ async function startServer(): Promise<void> {
     }
   });
 
+  app.get('/api/settings', (_req: Request, res: Response) => {
+    res.json({
+      settings: readLocalSettings(),
+      hasGitHubToken: Boolean(process.env.GITHUB_TOKEN?.trim()),
+    });
+  });
+
+  app.put('/api/settings', (req: Request, res: Response) => {
+    const saved = writeLocalSettings(req.body);
+    res.json({ ok: true, settings: saved });
+  });
+
+  app.post('/api/github/sync-settings', async (req: Request, res: Response) => {
+    const repo = typeof req.body?.repo === 'string' && req.body.repo.trim() ? req.body.repo.trim() : DEFAULT_REPO;
+    if (!isValidRepoSlug(repo)) {
+      res.status(400).json({ error: 'Укажите репозиторий в формате owner/repo.' });
+      return;
+    }
+
+    const token = process.env.GITHUB_TOKEN?.trim();
+    if (!token) {
+      res.status(400).json({
+        error: 'Задайте GITHUB_TOKEN в секретах среды (Secrets / .env), чтобы панель могла сохранять настройки прямо в репозиторий.',
+      });
+      return;
+    }
+
+    const sanitized = writeLocalSettings(req.body?.settings ?? readLocalSettings());
+    const contentText = JSON.stringify(sanitized, null, 2) + '\n';
+    const contentBase64 = Buffer.from(contentText, 'utf-8').toString('base64');
+    const targetUrl = `https://api.github.com/repos/${repo}/contents/viral_clipper_app/clipper_settings.json`;
+
+    try {
+      let existingSha: string | undefined;
+      const getResp = await fetch(targetUrl, { headers: githubHeaders() });
+      if (getResp.ok) {
+        const existing = (await getResp.json()) as { sha?: string };
+        existingSha = existing.sha;
+      }
+
+      const putResp = await fetch(targetUrl, {
+        method: 'PUT',
+        headers: githubHeaders(),
+        body: JSON.stringify({
+          message: 'chore: update clipper_settings.json from dashboard',
+          content: contentBase64,
+          branch: 'main',
+          ...(existingSha ? { sha: existingSha } : {}),
+        }),
+      });
+
+      if (!putResp.ok) {
+        const errText = await putResp.text();
+        res.status(putResp.status).json({
+          error: `GitHub отклонил запись файла (${putResp.status}). Проверьте право Contents: Read and write у токена. ${errText.slice(0, 140)}`,
+        });
+        return;
+      }
+
+      res.json({ ok: true, settings: sanitized });
+    } catch (err) {
+      res.status(502).json({ error: `Ошибка синхронизации с GitHub: ${String(err)}` });
+    }
+  });
+
   app.post('/api/github/dispatch', async (req: Request, res: Response) => {
     const repo = typeof req.body?.repo === 'string' && req.body.repo.trim() ? req.body.repo.trim() : DEFAULT_REPO;
     if (!isValidRepoSlug(repo)) {
@@ -302,21 +389,49 @@ async function startServer(): Promise<void> {
       return;
     }
 
+    const effectiveSettings = req.body?.settings
+      ? sanitizeClipperSettings(req.body.settings)
+      : readLocalSettings();
+    const dispatchUrl = `https://api.github.com/repos/${repo}/actions/workflows/workflow.yml/dispatches`;
+
     try {
-      const dispatchResp = await fetch(
-        `https://api.github.com/repos/${repo}/actions/workflows/workflow.yml/dispatches`,
-        {
-          method: 'POST',
-          headers: githubHeaders(),
-          body: JSON.stringify({ ref: 'main' }),
-        },
-      );
+      let dispatchResp = await fetch(dispatchUrl, {
+        method: 'POST',
+        headers: githubHeaders(),
+        body: JSON.stringify({
+          ref: 'main',
+          inputs: { settings_json: JSON.stringify(effectiveSettings) },
+        }),
+      });
+
+      let usedInputs = true;
+      if (dispatchResp.status === 422) {
+        const errText = await dispatchResp.text();
+        if (errText.includes('Unexpected inputs')) {
+          usedInputs = false;
+          dispatchResp = await fetch(dispatchUrl, {
+            method: 'POST',
+            headers: githubHeaders(),
+            body: JSON.stringify({ ref: 'main' }),
+          });
+        } else {
+          res.status(422).json({ error: `Не удалось запустить workflow: ${errText}` });
+          return;
+        }
+      }
+
       if (!dispatchResp.ok) {
         const text = await dispatchResp.text();
         res.status(dispatchResp.status).json({ error: `Не удалось запустить workflow: ${text}` });
         return;
       }
-      res.json({ ok: true });
+      res.json({
+        ok: true,
+        usedInputs,
+        note: usedInputs
+          ? undefined
+          : 'Запуск отправлен, но .github/workflows/workflow.yml на GitHub ещё без поддержки inputs.settings_json — применены параметры из репозитория.',
+      });
     } catch (err) {
       res.status(502).json({ error: `Ошибка запуска workflow: ${String(err)}` });
     }

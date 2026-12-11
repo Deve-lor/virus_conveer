@@ -1,4 +1,4 @@
-import { Activity, Film, History, Terminal } from 'lucide-react';
+import { Activity, Film, History, SlidersHorizontal, Terminal } from 'lucide-react';
 import type { DashboardTab } from '../types/dashboard.ts';
 
 interface SidebarProps {
@@ -14,6 +14,7 @@ interface SidebarProps {
 
 const NAV_ITEMS: Array<{ id: DashboardTab; label: string; icon: typeof Activity }> = [
   { id: 'actions', label: 'Запуски Actions', icon: Activity },
+  { id: 'settings', label: 'Настройки нарезки', icon: SlidersHorizontal },
   { id: 'local', label: 'Локальный запуск', icon: Terminal },
   { id: 'clips', label: 'Клипы 9:16', icon: Film },
   { id: 'history', label: 'Видео и ошибки', icon: History },

@@ -1,6 +1,15 @@
+import { useEffect, useState } from 'react';
 import { CheckCircle2, Clock, ExternalLink, Loader2, Play, RefreshCw, XCircle } from 'lucide-react';
 import type { GitHubOverviewResponse, GitHubRunDetailsResponse, WorkflowRunItem } from '../types/dashboard.ts';
-import { describeRunStatus, formatBytes, formatDateTimeRu, formatDurationSec, pluralizeRuns } from '../utils/formatters.ts';
+import {
+  describeRunStatus,
+  estimateGitHubRunProgress,
+  formatBytes,
+  formatDateTimeRu,
+  formatDurationSec,
+  formatSecondsCompact,
+  pluralizeRuns,
+} from '../utils/formatters.ts';
 
 interface ActionsMonitorViewProps {
   overview: GitHubOverviewResponse | null;
@@ -65,6 +74,23 @@ export function ActionsMonitorView({
 }: ActionsMonitorViewProps) {
   const runs = overview?.runs ?? [];
   const selectedRun: WorkflowRunItem | undefined = runs.find((r) => r.id === selectedRunId) ?? runs[0];
+  const hasActiveRun = runs.some(
+    (r) => r.status === 'in_progress' || r.status === 'queued' || r.status === 'waiting' || r.status === 'pending',
+  );
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!hasActiveRun) {
+      return undefined;
+    }
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [hasActiveRun]);
+
+  const selectedEstimate = selectedRun
+    ? estimateGitHubRunProgress(selectedRun, runDetails?.jobs ?? [], runs, nowMs)
+    : null;
 
   return (
     <div className="space-y-6">
@@ -171,16 +197,21 @@ export function ActionsMonitorView({
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-slate-200 text-xs font-medium text-slate-500 bg-slate-50/70">
-                    <th className="py-2.5 px-4">Запуск</th>
-                    <th className="py-2.5 px-4">Статус</th>
-                    <th className="py-2.5 px-4">Триггер</th>
-                    <th className="py-2.5 px-4 text-right">Длительность</th>
-                    <th className="py-2.5 px-4 text-right">Время</th>
+                    <th className="py-2.5 px-3">Запуск</th>
+                    <th className="py-2.5 px-3">Статус</th>
+                    <th className="py-2.5 px-3">Триггер</th>
+                    <th className="py-2.5 px-3 text-right">Длительность</th>
+                    <th className="py-2.5 px-3 text-right">Время</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-sm">
                   {runs.map((run) => {
                     const isSelected = selectedRun?.id === run.id;
+                    const isLive = run.status === 'in_progress';
+                    const liveStartMs = Date.parse(run.run_started_at ?? run.created_at);
+                    const durationDisplay = isLive && !Number.isNaN(liveStartMs)
+                      ? formatSecondsCompact(Math.max(0, (nowMs - liveStartMs) / 1000))
+                      : formatDurationSec(run.run_started_at ?? run.created_at, run.updated_at);
                     return (
                       <tr
                         key={run.id}
@@ -189,22 +220,22 @@ export function ActionsMonitorView({
                           isSelected ? 'bg-blue-50/60' : 'hover:bg-slate-50'
                         }`}
                       >
-                        <td className="py-3 px-4">
-                          <div className="font-medium text-slate-900 truncate max-w-[220px]">
+                        <td className="py-3 px-3">
+                          <div className="font-medium text-slate-900 truncate max-w-[175px]">
                             {run.name}
                           </div>
                           <div className="text-xs text-slate-500 font-mono tabular-nums">
                             #{run.run_number} · {run.head_branch} · {run.head_sha.slice(0, 7)}
                           </div>
                         </td>
-                        <td className="py-3 px-4">
+                        <td className="py-3 px-3">
                           <StatusGlyph status={run.status} conclusion={run.conclusion} />
                         </td>
-                        <td className="py-3 px-4 text-xs text-slate-600 font-mono">{run.event}</td>
-                        <td className="py-3 px-4 text-xs text-slate-700 font-mono tabular-nums text-right whitespace-nowrap">
-                          {formatDurationSec(run.run_started_at ?? run.created_at, run.updated_at)}
+                        <td className="py-3 px-3 text-xs text-slate-600 font-mono">{run.event}</td>
+                        <td className="py-3 px-3 text-xs text-slate-700 font-mono tabular-nums text-right whitespace-nowrap">
+                          {durationDisplay}
                         </td>
-                        <td className="py-3 px-4 text-xs text-slate-500 font-mono tabular-nums text-right whitespace-nowrap">
+                        <td className="py-3 px-3 text-xs text-slate-500 font-mono tabular-nums text-right whitespace-nowrap">
                           {formatDateTimeRu(run.created_at)}
                         </td>
                       </tr>
@@ -246,6 +277,48 @@ export function ActionsMonitorView({
               </div>
             ) : (
               <>
+                {selectedEstimate?.active && (
+                  <div
+                    data-testid="github-eta-card"
+                    className="p-4 bg-blue-50/60 border border-blue-200 rounded-lg space-y-3"
+                  >
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-medium text-slate-900 truncate">
+                        {selectedEstimate.stageLabel}
+                      </span>
+                      <span className="font-mono tabular-nums text-blue-700 shrink-0">
+                        {selectedEstimate.progressPct}%
+                      </span>
+                    </div>
+
+                    <div className="h-1.5 bg-blue-100 rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-blue-600 transition-all duration-500"
+                        style={{ width: `${selectedEstimate.progressPct}%` }}
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3 pt-1">
+                      <div>
+                        <div className="text-[11px] text-slate-500">Прошло</div>
+                        <div className="text-sm font-mono font-semibold tabular-nums text-slate-900">
+                          {selectedEstimate.elapsedText}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[11px] text-slate-500">Осталось (оценка)</div>
+                        <div className="text-sm font-mono font-semibold tabular-nums text-blue-700">
+                          {selectedEstimate.remainingText}
+                        </div>
+                      </div>
+                    </div>
+
+                    {selectedEstimate.detailText && (
+                      <p className="text-xs text-slate-600">{selectedEstimate.detailText}</p>
+                    )}
+                  </div>
+                )}
+
                 <div className="space-y-2">
                   <h3 className="text-xs font-medium text-slate-500">Шаги пайплайна</h3>
                   {(runDetails?.jobs ?? []).length === 0 ? (
@@ -253,25 +326,32 @@ export function ActionsMonitorView({
                   ) : (
                     (runDetails?.jobs ?? []).map((job) => (
                       <div key={job.id} className="divide-y divide-slate-100 border border-slate-200 rounded-lg">
-                        {job.steps.map((step) => (
-                          <div
-                            key={step.number}
-                            className="px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs"
-                          >
-                            <div className="flex items-center gap-2.5 min-w-0">
-                              <span className="font-mono tabular-nums text-slate-400 w-5 shrink-0">
-                                {step.number}.
-                              </span>
-                              <span className="text-slate-800 truncate">{step.name}</span>
+                        {job.steps.map((step) => {
+                          const stepStartMs = step.started_at ? Date.parse(step.started_at) : NaN;
+                          const stepDuration =
+                            step.status === 'in_progress' && !Number.isNaN(stepStartMs)
+                              ? formatSecondsCompact(Math.max(0, (nowMs - stepStartMs) / 1000))
+                              : formatDurationSec(step.started_at, step.completed_at);
+                          return (
+                            <div
+                              key={step.number}
+                              className="px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs"
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <span className="font-mono tabular-nums text-slate-400 w-5 shrink-0">
+                                  {step.number}.
+                                </span>
+                                <span className="text-slate-800 truncate">{step.name}</span>
+                              </div>
+                              <div className="flex items-center gap-3 shrink-0">
+                                <span className="font-mono tabular-nums text-slate-400">
+                                  {stepDuration}
+                                </span>
+                                <StatusGlyph status={step.status} conclusion={step.conclusion} />
+                              </div>
                             </div>
-                            <div className="flex items-center gap-3 shrink-0">
-                              <span className="font-mono tabular-nums text-slate-400">
-                                {formatDurationSec(step.started_at, step.completed_at)}
-                              </span>
-                              <StatusGlyph status={step.status} conclusion={step.conclusion} />
-                            </div>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     ))
                   )}

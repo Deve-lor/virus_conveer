@@ -1,6 +1,7 @@
+import { useEffect, useState } from 'react';
 import { CheckCircle2, Play, Square, TestTube2, XCircle } from 'lucide-react';
 import type { LocalStatusResponse } from '../types/dashboard.ts';
-import { formatDateTimeRu } from '../utils/formatters.ts';
+import { estimateLocalRunProgress, formatDateTimeRu } from '../utils/formatters.ts';
 
 interface LocalRunnerViewProps {
   localStatus: LocalStatusResponse | null;
@@ -18,6 +19,26 @@ export function LocalRunnerView({
   const running = localStatus?.running ?? false;
   const logs = localStatus?.logs ?? [];
   const integrations = localStatus?.integrations ?? [];
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!running) {
+      return undefined;
+    }
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [running]);
+
+  const localEstimate = estimateLocalRunProgress(
+    {
+      running,
+      activeMode: localStatus?.activeMode ?? null,
+      startedAt: localStatus?.startedAt ?? null,
+      logs,
+    },
+    nowMs,
+  );
 
   return (
     <div className="space-y-6">
@@ -158,6 +179,27 @@ export function LocalRunnerView({
               {localStatus?.startedAt ? `Старт: ${formatDateTimeRu(localStatus.startedAt)}` : 'Нет активной сессии'}
             </span>
           </div>
+
+          {localEstimate.active && (
+            <div className="px-5 py-3.5 bg-slate-900/90 border-b border-slate-800 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+                <span className="font-medium text-white">{localEstimate.stageLabel}</span>
+                <div className="flex items-center gap-4 font-mono tabular-nums">
+                  <span className="text-slate-300">Прошло: {localEstimate.elapsedText}</span>
+                  <span className="text-blue-400">Осталось: {localEstimate.remainingText}</span>
+                </div>
+              </div>
+              <div className="h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-blue-500 transition-all duration-500"
+                  style={{ width: `${localEstimate.progressPct}%` }}
+                />
+              </div>
+              {localEstimate.detailText && (
+                <p className="text-[11px] text-slate-400">{localEstimate.detailText}</p>
+              )}
+            </div>
+          )}
 
           <div className="p-4 h-[440px] overflow-y-auto font-mono text-xs leading-6 space-y-0.5">
             {logs.length === 0 ? (

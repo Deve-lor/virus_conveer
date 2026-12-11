@@ -41,7 +41,7 @@ class VideoClipper:
         self,
         *,
         source_video: Path,
-        ass_path: Path,
+        ass_path: Path | None,
         video_id: str,
         clip_index: int,
         spec: ClipSpec,
@@ -56,13 +56,21 @@ class VideoClipper:
         temp_dir.mkdir(parents=True, exist_ok=True)
 
         full_temp_path = temp_dir / f"{clip_slug}_1080p.mp4"
-        escaped_ass = _escape_ffmpeg_filter_path(ass_path)
 
-        vf_1080p = (
-            "scale=1080:1920:force_original_aspect_ratio=increase,"
-            "crop=1080:1920,"
-            f"ass='{escaped_ass}'"
-        )
+        crop_y_expr = {
+            "top": "0",
+            "bottom": "ih-oh",
+            "center": "(ih-oh)/2",
+        }.get(self.config.crop_position, "(ih-oh)/2")
+
+        filter_parts = [
+            "scale=1080:1920:force_original_aspect_ratio=increase",
+            f"crop=1080:1920:(iw-ow)/2:{crop_y_expr}",
+        ]
+        if ass_path is not None and ass_path.exists():
+            escaped_ass = _escape_ffmpeg_filter_path(ass_path)
+            filter_parts.append(f"ass='{escaped_ass}'")
+        vf_1080p = ",".join(filter_parts)
 
         _run_ffmpeg(
             [
@@ -77,9 +85,9 @@ class VideoClipper:
                 "-c:v",
                 "libx264",
                 "-preset",
-                "medium",
+                self.config.video_preset,
                 "-crf",
-                "21",
+                str(self.config.video_crf),
                 "-pix_fmt",
                 "yuv420p",
                 "-c:a",
@@ -103,7 +111,7 @@ class VideoClipper:
         shutil.copy2(full_temp_path, instagram_path)
 
         tg_720p_path = temp_dir / f"{clip_slug}_tg_720p.mp4"
-        crf = 28
+        crf = max(28, self.config.video_crf + 5)
         audio_bitrate = "128k"
         while crf <= 36:
             _run_ffmpeg(
@@ -115,7 +123,7 @@ class VideoClipper:
                     "-c:v",
                     "libx264",
                     "-preset",
-                    "medium",
+                    self.config.video_preset,
                     "-crf",
                     str(crf),
                     "-pix_fmt",

@@ -170,3 +170,291 @@ export function parseProcessedStateJson(raw: unknown): {
 
   return { videos, youtubeDailyUploads };
 }
+
+export function formatSecondsCompact(totalSeconds: number): string {
+  const sec = Math.max(0, Math.round(totalSeconds));
+  if (sec < 60) {
+    return `${sec} с`;
+  }
+  const hours = Math.floor(sec / 3600);
+  const mins = Math.floor((sec % 3600) / 60);
+  const remSec = sec % 60;
+  if (hours > 0) {
+    return `${hours} ч ${mins} м`;
+  }
+  return `${mins} м ${remSec} с`;
+}
+
+export interface RunProgressEstimate {
+  active: boolean;
+  elapsedText: string;
+  remainingText: string;
+  stageLabel: string;
+  progressPct: number;
+  detailText: string;
+}
+
+const GITHUB_TIMEOUT_SEC = 90 * 60;
+const SETUP_STEP_ESTIMATE_SEC = 135;
+const POST_PIPELINE_ESTIMATE_SEC = 25;
+
+export function estimateGitHubRunProgress(
+  run: {
+    status: string;
+    created_at: string;
+    run_started_at?: string;
+  },
+  jobs: Array<{
+    steps: Array<{
+      number: number;
+      name: string;
+      status: string;
+      conclusion: string | null;
+      started_at?: string | null;
+      completed_at?: string | null;
+    }>;
+  }>,
+  historicalRuns: Array<{
+    status: string;
+    conclusion: string | null;
+    run_started_at?: string;
+    created_at: string;
+    updated_at: string;
+  }>,
+  nowMs: number,
+): RunProgressEstimate {
+  const startIso = run.run_started_at ?? run.created_at;
+  const startMs = Date.parse(startIso);
+  const elapsedSec = Number.isNaN(startMs) ? 0 : Math.max(0, Math.round((nowMs - startMs) / 1000));
+  const elapsedText = formatSecondsCompact(elapsedSec);
+
+  if (run.status === 'queued' || run.status === 'waiting' || run.status === 'pending') {
+    return {
+      active: true,
+      elapsedText,
+      remainingText: 'Ожидает свободный раннер',
+      stageLabel: 'В очереди GitHub Actions',
+      progressPct: 4,
+      detailText: 'Обычно старт занимает 5–30 секунд, затем начнётся сборка.',
+    };
+  }
+
+  if (run.status !== 'in_progress') {
+    return {
+      active: false,
+      elapsedText,
+      remainingText: 'Завершён',
+      stageLabel: 'Готово',
+      progressPct: 100,
+      detailText: '',
+    };
+  }
+
+  const allSteps = jobs.flatMap((j) => j.steps ?? []);
+  const maxStepNumber = allSteps.reduce((max, step) => Math.max(max, step.number || 0), 0);
+  const totalSteps = Math.max(allSteps.length || 10, maxStepNumber);
+  const completedSteps = allSteps.filter((s) => s.status === 'completed').length;
+  const activeStep = allSteps.find((s) => s.status === 'in_progress');
+  const stepPrefix = activeStep ? `Шаг ${activeStep.number}/${totalSteps}: ${activeStep.name}` : 'Выполняется на раннере';
+
+  // Реальные успешные запуски с нарезкой длятся >= 120 с
+  const baselineDurations = historicalRuns
+    .filter((r) => r.status === 'completed' && r.conclusion === 'success')
+    .map((r) => {
+      const s = Date.parse(r.run_started_at ?? r.created_at);
+      const e = Date.parse(r.updated_at);
+      return Number.isNaN(s) || Number.isNaN(e) ? 0 : Math.round((e - s) / 1000);
+    })
+    .filter((sec) => sec >= 120);
+
+  const avgBaselineSec =
+    baselineDurations.length > 0
+      ? Math.round(baselineDurations.reduce((acc, v) => acc + v, 0) / baselineDurations.length)
+      : null;
+
+  const timeoutLeftSec = Math.max(0, GITHUB_TIMEOUT_SEC - elapsedSec);
+  const activeStepName = (activeStep?.name ?? '').toLowerCase();
+  const isPipelineStep =
+    activeStepName.includes('viral clipper') ||
+    activeStepName.includes('pipeline') ||
+    (activeStep ? activeStep.number === 8 : false);
+  const isPostStep =
+    activeStepName.includes('persist') ||
+    activeStepName.includes('upload') ||
+    (activeStep ? activeStep.number >= 9 : false);
+
+  if (isPostStep) {
+    return {
+      active: true,
+      elapsedText,
+      remainingText: `~${formatSecondsCompact(POST_PIPELINE_ESTIMATE_SEC)}`,
+      stageLabel: stepPrefix,
+      progressPct: Math.min(96, Math.round((completedSteps / totalSteps) * 100)),
+      detailText: 'Финальное сохранение processed.json и загрузка архива клипов.',
+    };
+  }
+
+  if (!isPipelineStep && (activeStep?.number ?? 0) < 8) {
+    const setupRemaining = Math.max(15, SETUP_STEP_ESTIMATE_SEC - elapsedSec);
+    const totalEst = avgBaselineSec
+      ? `~${formatSecondsCompact(Math.max(setupRemaining, avgBaselineSec - elapsedSec))}`
+      : `~${formatSecondsCompact(setupRemaining)} подготовка + 5–30 м нарезка`;
+    return {
+      active: true,
+      elapsedText,
+      remainingText: totalEst,
+      stageLabel: stepPrefix,
+      progressPct: Math.max(8, Math.min(30, Math.round((completedSteps / totalSteps) * 100))),
+      detailText: `До лимита GitHub Actions осталось: ${formatSecondsCompact(timeoutLeftSec)}.`,
+    };
+  }
+
+  if (avgBaselineSec !== null) {
+    const rem = Math.max(30, avgBaselineSec - elapsedSec);
+    const pct = Math.max(28, Math.min(92, Math.round((elapsedSec / avgBaselineSec) * 100)));
+    return {
+      active: true,
+      elapsedText,
+      remainingText: `~${formatSecondsCompact(rem)}`,
+      stageLabel: stepPrefix,
+      progressPct: pct,
+      detailText: `По среднему прошлых успешных запусков (~${formatSecondsCompact(avgBaselineSec)}). До таймаута: ${formatSecondsCompact(timeoutLeftSec)}.`,
+    };
+  }
+
+  // Первый запуск без истории: честная оценка по времени транскрибации + потолок 90 мин
+  const fallbackRange = elapsedSec < 600 ? '~8–30 м' : elapsedSec < 1800 ? '~5–25 м' : '~5–20 м';
+  const pct = Math.max(25, Math.min(88, Math.round(25 + (elapsedSec / 2400) * 60)));
+  return {
+    active: true,
+    elapsedText,
+    remainingText: fallbackRange,
+    stageLabel: stepPrefix,
+    progressPct: pct,
+    detailText: `GitHub не отдаёт логи до конца шага. До таймаута раннера: ${formatSecondsCompact(timeoutLeftSec)}.`,
+  };
+}
+
+export function estimateLocalRunProgress(
+  params: {
+    running: boolean;
+    activeMode: 'pipeline' | 'tests' | null;
+    startedAt: string | null;
+    logs: string[];
+  },
+  nowMs: number,
+): RunProgressEstimate {
+  const startMs = params.startedAt ? Date.parse(params.startedAt) : NaN;
+  const elapsedSec = Number.isNaN(startMs) ? 0 : Math.max(0, Math.round((nowMs - startMs) / 1000));
+  const elapsedText = formatSecondsCompact(elapsedSec);
+
+  if (!params.running) {
+    return {
+      active: false,
+      elapsedText,
+      remainingText: '—',
+      stageLabel: 'Ожидание запуска',
+      progressPct: 0,
+      detailText: '',
+    };
+  }
+
+  if (params.activeMode === 'tests') {
+    const rem = Math.max(1, 5 - elapsedSec);
+    return {
+      active: true,
+      elapsedText,
+      remainingText: `~${formatSecondsCompact(rem)}`,
+      stageLabel: 'Выполнение модульных тестов',
+      progressPct: Math.min(90, Math.round((elapsedSec / 5) * 100)),
+      detailText: 'Быстрая проверка модулей Python.',
+    };
+  }
+
+  const joined = params.logs.join('\n');
+  const durationMatch = joined.match(/Скачивание нового видео:[^\n]*?\((?:[^)\n]*?,\s*)?(\d+(?:\.\d+)?)\s*сек\)/);
+  const videoDurationSec = durationMatch ? Number(durationMatch[1]) : null;
+
+  let stage: 'discover' | 'download' | 'transcribe' | 'pick' | 'render' | 'publish' = 'discover';
+  if (/публикац|telegram|вконтакте|youtube shorts/i.test(joined)) {
+    stage = 'publish';
+  } else if (/рендер|ffmpeg|создано клипов/i.test(joined)) {
+    stage = 'render';
+  } else if (/groq|llama|поиск виральных/i.test(joined)) {
+    stage = 'pick';
+  } else if (/faster-whisper|транскрибац/i.test(joined)) {
+    stage = /транскрибация завершена/i.test(joined) ? 'pick' : 'transcribe';
+  } else if (/скачивание нового видео/i.test(joined)) {
+    stage = 'download';
+  }
+
+  const estTranscribeSec = videoDurationSec ? Math.max(30, Math.round(videoDurationSec * 0.45)) : 360;
+  const estTotalSec = videoDurationSec ? Math.round(60 + estTranscribeSec + 110) : 540;
+
+  if (stage === 'publish') {
+    return {
+      active: true,
+      elapsedText,
+      remainingText: '~15–45 с',
+      stageLabel: 'Публикация готовых клипов',
+      progressPct: 92,
+      detailText: 'Отправка роликов и сохранение состояния.',
+    };
+  }
+  if (stage === 'render') {
+    return {
+      active: true,
+      elapsedText,
+      remainingText: '~1–2 м',
+      stageLabel: 'Рендеринг клипов 9:16 и субтитров',
+      progressPct: 78,
+      detailText: 'Сборка 1080×1920 и сжатие версии для Telegram.',
+    };
+  }
+  if (stage === 'pick') {
+    return {
+      active: true,
+      elapsedText,
+      remainingText: '~2–3 м',
+      stageLabel: 'Отбор виральных моментов (Groq)',
+      progressPct: 65,
+      detailText: 'Анализ транскрипта и подготовка нарезки.',
+    };
+  }
+  if (stage === 'transcribe') {
+    const rem = Math.max(20, estTotalSec - elapsedSec);
+    return {
+      active: true,
+      elapsedText,
+      remainingText: videoDurationSec ? `~${formatSecondsCompact(rem)}` : '~3–15 м',
+      stageLabel: 'Распознавание речи (Whisper)',
+      progressPct: Math.max(25, Math.min(62, Math.round((elapsedSec / estTotalSec) * 100))),
+      detailText: videoDurationSec
+        ? `Длина исходного видео: ${formatSecondsCompact(videoDurationSec)}.`
+        : 'Скорость зависит от длительности ролика.',
+    };
+  }
+  if (stage === 'download') {
+    const rem = Math.max(30, estTotalSec - elapsedSec);
+    return {
+      active: true,
+      elapsedText,
+      remainingText: videoDurationSec ? `~${formatSecondsCompact(rem)}` : '~5–15 м',
+      stageLabel: 'Скачивание видео с YouTube',
+      progressPct: 16,
+      detailText: videoDurationSec
+        ? `Длина исходного видео: ${formatSecondsCompact(videoDurationSec)}.`
+        : 'Загружается исходное видео.',
+    };
+  }
+
+  return {
+    active: true,
+    elapsedText,
+    remainingText: 'Уточняется после выбора видео',
+    stageLabel: 'Поиск нового видео в источниках',
+    progressPct: 8,
+    detailText: 'Точный таймер появится сразу после начала скачивания.',
+  };
+}
+

@@ -28,6 +28,14 @@ def _escape_ass_text(text: str) -> str:
     )
 
 
+HIGHLIGHT_COLORS: dict[str, str] = {
+    "gold": "&H0000D7FF&",
+    "green": "&H0080DE4A&",
+    "cyan": "&H00EED322&",
+    "white": "&H00FFFFFF&",
+}
+
+
 def generate_ass_subtitles(
     words: list[WordTiming],
     clip_start: float,
@@ -37,6 +45,7 @@ def generate_ass_subtitles(
     words_per_chunk: int = 3,
     font_name: str = "DejaVu Sans",
     font_size: int = 68,
+    highlight_color: str = "gold",
 ) -> Path:
     """Создаёт ASS-файл с крупными жирными субтитрами в нижней трети экрана 1080x1920.
 
@@ -48,10 +57,12 @@ def generate_ass_subtitles(
         words_per_chunk: Количество слов в одной группе на экране.
         font_name: Имя шрифта (по умолчанию `DejaVu Sans`, доступный в Linux CI).
         font_size: Размер шрифта для `PlayResY=1920`.
+        highlight_color: Цвет подсветки активного слова (`gold`, `green`, `cyan`, `white`).
 
     Returns:
         Путь к созданному `.ass` файлу.
     """
+    ass_highlight = HIGHLIGHT_COLORS.get(highlight_color, HIGHLIGHT_COLORS["gold"])
     header = (
         "[Script Info]\n"
         "ScriptType: v4.00+\n"
@@ -63,7 +74,7 @@ def generate_ass_subtitles(
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, "
         "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, "
         "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
-        f"Style: Default,{font_name},{font_size},&H00FFFFFF,&H0000D7FF,&H00000000,&H80000000,"
+        f"Style: Default,{font_name},{font_size},&H00FFFFFF,{ass_highlight},&H00000000,&H80000000,"
         "-1,0,0,0,100,100,0,0,1,6,2,2,60,60,380,1\n\n"
         "[Events]\n"
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
@@ -97,7 +108,7 @@ def generate_ass_subtitles(
             for j, item in enumerate(chunk):
                 token = _escape_ass_text(item.word.upper())
                 if j == active_idx:
-                    parts.append(r"{\c&H0000D7FF&}" + token + r"{\c&H00FFFFFF&}")
+                    parts.append("{" + r"\c" + ass_highlight + "}" + token + r"{\c&H00FFFFFF&}")
                 else:
                     parts.append(token)
 

@@ -49,8 +49,19 @@ class ViralPipeline:
             error,
         )
 
+    def _is_publish_enabled(self, platform_name: str) -> bool:
+        mapping = {
+            "telegram": self.config.publish_telegram,
+            "vk": self.config.publish_vk,
+            "youtube": self.config.publish_youtube,
+        }
+        return mapping.get(platform_name, True)
+
     def _publish_clip(self, clip: RenderedClip) -> None:
         for poster in self.posters:
+            if not self._is_publish_enabled(poster.name):
+                logger.info("Платформа %s отключена в настройках панели.", poster.name)
+                continue
             if not poster.is_configured():
                 logger.info("Платформа %s пропущена: не заданы переменные окружения.", poster.name)
                 continue
@@ -86,7 +97,7 @@ class ViralPipeline:
                 language=self.config.whisper_language,
             )
 
-            logger.info("Шаг 2/4: Выбор виральных фрагментов через Groq...")
+            logger.info("Шаг 2/4: Выбор виральных фрагментов (%s)...", self.config.selection_mode)
             clip_specs = self.picker.pick_clips(transcript, video.title, video.duration)
             if not clip_specs:
                 logger.warning("Подходящие фрагменты не найдены для %s.", video.video_id)
@@ -103,13 +114,18 @@ class ViralPipeline:
                     spec.end,
                     spec.title,
                 )
-                ass_path = clips_temp_dir / f"{video.video_id}_clip_{idx}.ass"
-                generate_ass_subtitles(
-                    words=transcript.words,
-                    clip_start=spec.start,
-                    clip_end=spec.end,
-                    output_ass_path=ass_path,
-                )
+                ass_path: Path | None = None
+                if self.config.enable_subtitles:
+                    ass_path = clips_temp_dir / f"{video.video_id}_clip_{idx}.ass"
+                    generate_ass_subtitles(
+                        words=transcript.words,
+                        clip_start=spec.start,
+                        clip_end=spec.end,
+                        output_ass_path=ass_path,
+                        words_per_chunk=self.config.words_per_chunk,
+                        font_size=self.config.subtitle_font_size,
+                        highlight_color=self.config.subtitle_highlight_color,
+                    )
                 rendered = self.clipper.render(
                     source_video=video.filepath,
                     ass_path=ass_path,
