@@ -6,3 +6,10 @@ coverage/
 *.log
 .env*
 !.env.example
+!viral_clipper_app/.env.example
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+viral_clipper_app/tmp_work/
+viral_clipper_app/output/

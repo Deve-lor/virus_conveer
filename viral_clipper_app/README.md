@@ -57,8 +57,8 @@ Viral Clipper автоматически находит новые длинны�
 ## Структура проекта
 
 ```text
+.github/workflows/workflow.yml       # Автозапуск в GitHub Actions и выгрузка артефактов
 viral_clipper_app/
-├── .github/workflows/workflow.yml   # Автозапуск в GitHub Actions и выгрузка артефактов
 ├── docs/                            # Документация проекта
 ├── scripts/
 │   └── get_youtube_token.py         # Одноразовая выдача YT_REFRESH_TOKEN
