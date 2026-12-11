@@ -30,21 +30,35 @@ class VideoDownloader:
             "playlistend": self.config.playlist_scan_limit,
             "ignoreerrors": True,
         }
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(self.config.yt_source_url, download=False)
+        collected: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
 
-        if not info:
-            return []
+        for target in self.config.resolve_source_targets():
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(target, download=False)
 
-        if "entries" in info and info["entries"] is not None:
-            return [entry for entry in info["entries"] if entry and entry.get("id")]
-        return [info]
+            if not info:
+                continue
+
+            entries = (
+                [entry for entry in info["entries"] if entry and entry.get("id")]
+                if "entries" in info and info["entries"] is not None
+                else [info]
+            )
+            for entry in entries:
+                vid = str(entry["id"])
+                if vid not in seen_ids:
+                    seen_ids.add(vid)
+                    collected.append(entry)
+
+        return collected
 
     def download_next(self, download_dir: Path) -> VideoMeta | None:
-        """Находит и скачивает первое необработанное видео из источника.
+        """Находит и скачивает первое подходящее необработанное видео из источников.
 
-        Видео длиннее `config.max_video_duration_sec` помечаются как `skipped_too_long`
-        и пропускаются, чтобы не превысить лимит минут GitHub Actions.
+        Видео короче `config.min_video_duration_sec` или длиннее
+        `config.max_video_duration_sec` пропускаются, чтобы не тратить ресурсы на Shorts
+        и не превысить лимит минут GitHub Actions.
 
         Args:
             download_dir: Директория для сохранения скачанного файла.
@@ -55,7 +69,7 @@ class VideoDownloader:
         download_dir.mkdir(parents=True, exist_ok=True)
         candidates = self._fetch_candidate_entries()
         if not candidates:
-            logger.info("Не найдено видео по источнику: %s", self.config.yt_source_url)
+            logger.info("Не найдено видео по заданным источникам.")
             return None
 
         for entry in candidates:
@@ -87,8 +101,15 @@ class VideoDownloader:
                 continue
 
             duration = float(meta.get("duration") or 0.0)
-            if duration <= 0.0:
-                logger.warning("Пропуск видео с неизвестной длительностью: %s (%s)", title, video_id)
+            if duration < self.config.min_video_duration_sec:
+                logger.info(
+                    "Пропуск короткого ролика (%.1f < %.1f сек): %s (%s)",
+                    duration,
+                    self.config.min_video_duration_sec,
+                    title,
+                    video_id,
+                )
+                self.state.mark_video(video_id, title, status="skipped_too_short")
                 continue
 
             if duration > self.config.max_video_duration_sec:

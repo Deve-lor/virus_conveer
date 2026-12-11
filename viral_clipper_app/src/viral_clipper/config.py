@@ -30,13 +30,15 @@ class AppConfig:
     """Единая конфигурация конвейера нарезки и публикации."""
 
     # Источник и рабочие пути
-    yt_source_url: str
+    yt_source_url: str = ""
+    yt_search_query: str = ""
     state_file: Path = Path("processed.json")
     work_dir: Path = Path("tmp_work")
     output_dir: Path = Path("output")
     failed_log_file: Path = Path("failed_postings.log")
 
     # Ограничения GitHub Actions и нарезки
+    min_video_duration_sec: float = 90.0
     max_video_duration_sec: float = 3 * 60 * 60.0
     playlist_scan_limit: int = 15
     max_videos_per_run: int = 1
@@ -66,13 +68,31 @@ class AppConfig:
     yt_category_id: str = "22"
     yt_daily_upload_limit: int = 6
 
+    def resolve_source_targets(self) -> list[str]:
+        """Возвращает список URL каналов/плейлистов и ytsearch-запросов для yt-dlp."""
+        targets: list[str] = []
+        for raw in self.yt_source_url.split(","):
+            item = raw.strip()
+            if item:
+                targets.append(item)
+
+        for raw in self.yt_search_query.split(","):
+            query = raw.strip()
+            if not query:
+                continue
+            if query.startswith("ytsearch"):
+                targets.append(query)
+            else:
+                targets.append(f"ytsearch{self.playlist_scan_limit}:{query}")
+        return targets
+
     @classmethod
     def from_env(cls, *, load_dotenv_file: bool = True, require_source_url: bool = True) -> AppConfig:
         """Загружает конфигурацию из окружения и опционально из локального файла .env.
 
         Args:
             load_dotenv_file: Загружать ли переменные из `.env` перед чтением `os.environ`.
-            require_source_url: Проверять ли обязательность `YT_SOURCE_URL`.
+            require_source_url: Проверять ли наличие хотя бы одного источника (`YT_SOURCE_URL` или `YT_SEARCH_QUERY`).
 
         Returns:
             Заполненный экземпляр `AppConfig`.
@@ -84,8 +104,12 @@ class AppConfig:
             load_dotenv()
 
         yt_source_url = os.getenv("YT_SOURCE_URL", "").strip()
-        if require_source_url and not yt_source_url:
-            raise ConfigurationError("Не задана обязательная переменная окружения YT_SOURCE_URL.")
+        yt_search_query = os.getenv("YT_SEARCH_QUERY", "").strip()
+        if require_source_url and not (yt_source_url or yt_search_query):
+            raise ConfigurationError(
+                "Не задан источник видео: укажите YT_SOURCE_URL (канал/плейлист) "
+                "или YT_SEARCH_QUERY (поисковый запрос по теме)."
+            )
 
         max_clips = max(1, min(_parse_int("MAX_CLIPS", 5), 5))
         max_videos = max(1, _parse_int("MAX_VIDEOS_PER_RUN", 1))
@@ -95,6 +119,7 @@ class AppConfig:
 
         return cls(
             yt_source_url=yt_source_url,
+            yt_search_query=yt_search_query,
             state_file=Path(os.getenv("STATE_FILE", "processed.json")),
             work_dir=Path(os.getenv("WORK_DIR", "tmp_work")),
             output_dir=Path(os.getenv("OUTPUT_DIR", "output")),

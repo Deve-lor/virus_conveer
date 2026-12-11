@@ -43,6 +43,7 @@ jobs:
       - name: Run modular viral clipper pipeline
         env:
           YT_SOURCE_URL: ${{ secrets.YT_SOURCE_URL }}
+          YT_SEARCH_QUERY: ${{ secrets.YT_SEARCH_QUERY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           TG_TOKEN: ${{ secrets.TG_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}

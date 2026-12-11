@@ -34,6 +34,23 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg.max_clips, 5)
         self.assertEqual(cfg.max_videos_per_run, 2)
 
+    def test_resolve_source_targets_supports_urls_and_search_queries(self) -> None:
+        env = {
+            "YT_SOURCE_URL": "https://www.youtube.com/@ch1/videos, https://www.youtube.com/@ch2/videos",
+            "YT_SEARCH_QUERY": "подкаст бизнес, ytsearch5:интервью",
+        }
+        with patch.dict(os.environ, env, clear=True):
+            cfg = AppConfig.from_env(load_dotenv_file=False)
+        self.assertEqual(
+            cfg.resolve_source_targets(),
+            [
+                "https://www.youtube.com/@ch1/videos",
+                "https://www.youtube.com/@ch2/videos",
+                "ytsearch15:подкаст бизнес",
+                "ytsearch5:интервью",
+            ],
+        )
+
 
 class StateStoreTests(unittest.TestCase):
     def test_state_persists_videos_and_youtube_quota(self) -> None:
