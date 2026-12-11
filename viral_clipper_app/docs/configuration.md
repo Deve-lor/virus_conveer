@@ -52,6 +52,7 @@
 |---|---|---|---|
 | `YT_SOURCE_URL` | Условно* | `""` | Один или несколько URL YouTube-каналов/плейлистов через запятую |
 | `YT_SEARCH_QUERY` | Условно* | `""` | Поисковые запросы через запятую для автопоиска видео по темам (*нужен хотя бы один из `YT_SOURCE_URL` или `YT_SEARCH_QUERY`) |
+| `YT_COOKIES` | Нет | `""` | Содержимое Netscape `cookies.txt` для обхода проверки бота YouTube на раннерах GitHub Actions |
 | `GROQ_API_KEY` | Нет | `""` | Ключ Groq API. Если не задан, включается fallback-нарезка по 45 сек |
 | `GROQ_MODEL` | Нет | `llama-3.3-70b-versatile` | Идентификатор модели Groq |
 | `WHISPER_MODEL` | Нет | `small` | Размер модели `faster-whisper` (`tiny`, `base`, `small`, `medium`) |

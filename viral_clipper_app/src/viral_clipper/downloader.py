@@ -22,10 +22,46 @@ class VideoDownloader:
         self.config = config
         self.state = state
 
-    def _fetch_candidate_entries(self) -> list[dict[str, Any]]:
-        ydl_opts = {
+    def _prepare_cookie_file(self, download_dir: Path) -> Path | None:
+        raw = self.config.yt_cookies.strip()
+        if not raw:
+            return None
+
+        content = raw
+        if "\t" not in raw and "youtube.com" not in raw:
+            try:
+                import base64
+
+                decoded = base64.b64decode(raw, validate=True).decode("utf-8")
+                if "\t" in decoded or "youtube.com" in decoded:
+                    content = decoded
+            except Exception:
+                pass
+
+        cookie_path = download_dir / "yt_cookies.txt"
+        cookie_path.write_text(content.rstrip() + "\n", encoding="utf-8")
+        try:
+            cookie_path.chmod(0o600)
+        except OSError:
+            pass
+        return cookie_path
+
+    def _base_ydl_opts(self, cookie_file: Path | None) -> dict[str, Any]:
+        opts: dict[str, Any] = {
             "quiet": True,
             "no_warnings": True,
+            "socket_timeout": 30,
+            "retries": 3,
+        }
+        if cookie_file is not None:
+            opts["cookiefile"] = str(cookie_file)
+        else:
+            opts["extractor_args"] = {"youtube": {"player_client": ["tv_simply", "android_vr", "web"]}}
+        return opts
+
+    def _fetch_candidate_entries(self, cookie_file: Path | None) -> list[dict[str, Any]]:
+        ydl_opts = {
+            **self._base_ydl_opts(cookie_file),
             "extract_flat": True,
             "playlistend": self.config.playlist_scan_limit,
             "ignoreerrors": True,
@@ -34,8 +70,12 @@ class VideoDownloader:
         seen_ids: set[str] = set()
 
         for target in self.config.resolve_source_targets():
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(target, download=False)
+            try:
+                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                    info = ydl.extract_info(target, download=False)
+            except Exception as exc:
+                logger.warning("Не удалось получить список видео для источника %s: %s", target, exc)
+                continue
 
             if not info:
                 continue
@@ -67,84 +107,112 @@ class VideoDownloader:
             Объект `VideoMeta` или `None`, если подходящих новых видео нет.
         """
         download_dir.mkdir(parents=True, exist_ok=True)
-        candidates = self._fetch_candidate_entries()
-        if not candidates:
-            logger.info("Не найдено видео по заданным источникам.")
+        cookie_file = self._prepare_cookie_file(download_dir)
+        bot_blocked = False
+
+        try:
+            candidates = self._fetch_candidate_entries(cookie_file)
+            if not candidates:
+                logger.info("Не найдено видео по заданным источникам.")
+                return None
+
+            for entry in candidates:
+                video_id = str(entry["id"])
+                if self.state.is_processed(video_id):
+                    continue
+
+                raw_url = entry.get("url") or entry.get("webpage_url") or ""
+                video_url = (
+                    str(raw_url)
+                    if str(raw_url).startswith("http")
+                    else f"https://www.youtube.com/watch?v={video_id}"
+                )
+
+                probe_opts = {
+                    **self._base_ydl_opts(cookie_file),
+                    "skip_download": True,
+                }
+                try:
+                    with yt_dlp.YoutubeDL(probe_opts) as ydl:
+                        meta = ydl.extract_info(video_url, download=False)
+                except yt_dlp.utils.DownloadError as exc:
+                    msg = str(exc)
+                    if "not a bot" in msg or "Sign in to confirm" in msg:
+                        bot_blocked = True
+                    logger.warning("Пропуск недоступного видео %s: %s", video_id, msg)
+                    continue
+
+                if not meta:
+                    continue
+
+                title = str(meta.get("title") or video_id)
+                if meta.get("is_live"):
+                    logger.info("Пропуск активной трансляции: %s (%s)", title, video_id)
+                    continue
+
+                duration = float(meta.get("duration") or 0.0)
+                if duration < self.config.min_video_duration_sec:
+                    logger.info(
+                        "Пропуск короткого ролика (%.1f < %.1f сек): %s (%s)",
+                        duration,
+                        self.config.min_video_duration_sec,
+                        title,
+                        video_id,
+                    )
+                    self.state.mark_video(video_id, title, status="skipped_too_short")
+                    continue
+
+                if duration > self.config.max_video_duration_sec:
+                    logger.warning(
+                        "Пропуск видео длиннее 3 часов (%.1f сек): %s (%s)",
+                        duration,
+                        title,
+                        video_id,
+                    )
+                    self.state.mark_video(video_id, title, status="skipped_too_long")
+                    continue
+
+                logger.info("Скачивание нового видео: %s (%s, %.1f сек)", title, video_id, duration)
+                output_template = str(download_dir / f"{video_id}.%(ext)s")
+                dl_opts = {
+                    **self._base_ydl_opts(cookie_file),
+                    "format": "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b",
+                    "merge_output_format": "mp4",
+                    "outtmpl": output_template,
+                    "noplaylist": True,
+                    "quiet": False,
+                }
+                try:
+                    with yt_dlp.YoutubeDL(dl_opts) as ydl:
+                        downloaded = ydl.extract_info(video_url, download=True)
+                        raw_path = Path(ydl.prepare_filename(downloaded))
+                except yt_dlp.utils.DownloadError as exc:
+                    msg = str(exc)
+                    if "not a bot" in msg or "Sign in to confirm" in msg:
+                        bot_blocked = True
+                    logger.warning("Ошибка скачивания видео %s (%s): %s", video_id, title, msg)
+                    continue
+
+                mp4_candidate = raw_path.with_suffix(".mp4")
+                final_path = mp4_candidate if mp4_candidate.exists() else raw_path
+
+                return VideoMeta(
+                    video_id=video_id,
+                    title=title,
+                    duration=float(downloaded.get("duration") or duration),
+                    webpage_url=str(downloaded.get("webpage_url") or video_url),
+                    filepath=final_path,
+                )
+
+            if bot_blocked:
+                from .exceptions import DownloadError
+
+                raise DownloadError(
+                    "YouTube заблокировал IP-адрес раннера («Sign in to confirm you're not a bot»). "
+                    "Экспортируйте cookies YouTube в формате Netscape и добавьте их в GitHub Secret YT_COOKIES."
+                )
+
             return None
-
-        for entry in candidates:
-            video_id = str(entry["id"])
-            if self.state.is_processed(video_id):
-                continue
-
-            raw_url = entry.get("url") or entry.get("webpage_url") or ""
-            video_url = (
-                str(raw_url)
-                if str(raw_url).startswith("http")
-                else f"https://www.youtube.com/watch?v={video_id}"
-            )
-
-            probe_opts = {
-                "quiet": True,
-                "no_warnings": True,
-                "skip_download": True,
-            }
-            with yt_dlp.YoutubeDL(probe_opts) as ydl:
-                meta = ydl.extract_info(video_url, download=False)
-
-            if not meta:
-                continue
-
-            title = str(meta.get("title") or video_id)
-            if meta.get("is_live"):
-                logger.info("Пропуск активной трансляции: %s (%s)", title, video_id)
-                continue
-
-            duration = float(meta.get("duration") or 0.0)
-            if duration < self.config.min_video_duration_sec:
-                logger.info(
-                    "Пропуск короткого ролика (%.1f < %.1f сек): %s (%s)",
-                    duration,
-                    self.config.min_video_duration_sec,
-                    title,
-                    video_id,
-                )
-                self.state.mark_video(video_id, title, status="skipped_too_short")
-                continue
-
-            if duration > self.config.max_video_duration_sec:
-                logger.warning(
-                    "Пропуск видео длиннее 3 часов (%.1f сек): %s (%s)",
-                    duration,
-                    title,
-                    video_id,
-                )
-                self.state.mark_video(video_id, title, status="skipped_too_long")
-                continue
-
-            logger.info("Скачивание нового видео: %s (%s, %.1f сек)", title, video_id, duration)
-            output_template = str(download_dir / f"{video_id}.%(ext)s")
-            dl_opts = {
-                "format": "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b",
-                "merge_output_format": "mp4",
-                "outtmpl": output_template,
-                "noplaylist": True,
-                "quiet": False,
-                "no_warnings": True,
-            }
-            with yt_dlp.YoutubeDL(dl_opts) as ydl:
-                downloaded = ydl.extract_info(video_url, download=True)
-                raw_path = Path(ydl.prepare_filename(downloaded))
-
-            mp4_candidate = raw_path.with_suffix(".mp4")
-            final_path = mp4_candidate if mp4_candidate.exists() else raw_path
-
-            return VideoMeta(
-                video_id=video_id,
-                title=title,
-                duration=float(downloaded.get("duration") or duration),
-                webpage_url=str(downloaded.get("webpage_url") or video_url),
-                filepath=final_path,
-            )
-
-        return None
+        finally:
+            if cookie_file is not None and cookie_file.exists():
+                cookie_file.unlink(missing_ok=True)

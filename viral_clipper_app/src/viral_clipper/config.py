@@ -32,6 +32,7 @@ class AppConfig:
     # Источник и рабочие пути
     yt_source_url: str = ""
     yt_search_query: str = ""
+    yt_cookies: str = ""
     state_file: Path = Path("processed.json")
     work_dir: Path = Path("tmp_work")
     output_dir: Path = Path("output")
@@ -120,6 +121,7 @@ class AppConfig:
         return cls(
             yt_source_url=yt_source_url,
             yt_search_query=yt_search_query,
+            yt_cookies=os.getenv("YT_COOKIES", "").strip(),
             state_file=Path(os.getenv("STATE_FILE", "processed.json")),
             work_dir=Path(os.getenv("WORK_DIR", "tmp_work")),
             output_dir=Path(os.getenv("OUTPUT_DIR", "output")),

@@ -39,20 +39,34 @@ jobs:
             fonts-liberation
           fc-cache -fv
 
-      - name: Install Python application
+      - name: Install Python dependencies
         run: |
-          python -m pip install --upgrade pip
+          python -m pip install --upgrade pip setuptools wheel
           pip install -r requirements.txt
-          pip install --no-deps -e .
+          pip install --upgrade "yt-dlp[default]"
 
       - name: Run unit tests
+        env:
+          PYTHONPATH: src
         run: |
           python -m unittest discover -s tests -v
 
-      - name: Run modular viral clipper pipeline
+      - name: Validate source secrets
         env:
           YT_SOURCE_URL: ${{ secrets.YT_SOURCE_URL }}
           YT_SEARCH_QUERY: ${{ secrets.YT_SEARCH_QUERY }}
+        run: |
+          if [ -z "$YT_SOURCE_URL" ] && [ -z "$YT_SEARCH_QUERY" ]; then
+            echo "::error::Не заданы секреты YT_SOURCE_URL и YT_SEARCH_QUERY. Добавьте хотя бы один в Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+      - name: Run modular viral clipper pipeline
+        env:
+          PYTHONPATH: src
+          YT_SOURCE_URL: ${{ secrets.YT_SOURCE_URL }}
+          YT_SEARCH_QUERY: ${{ secrets.YT_SEARCH_QUERY }}
+          YT_COOKIES: ${{ secrets.YT_COOKIES }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           TG_TOKEN: ${{ secrets.TG_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
@@ -76,8 +90,8 @@ jobs:
             git add processed.json
             if ! git diff --staged --quiet; then
               git commit -m "chore: update processed.json [skip ci]"
-              git pull --rebase origin "${{ github.ref_name }}" || true
-              git push
+              git pull --rebase --autostash origin "${{ github.ref_name }}" || true
+              git push || echo "::warning::Не удалось сохранить processed.json в репозиторий. Включите Read and write permissions в Settings -> Actions -> General."
             fi
           fi
 

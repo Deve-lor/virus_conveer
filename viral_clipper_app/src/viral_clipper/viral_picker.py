@@ -9,6 +9,7 @@ from typing import Any
 
 from .config import AppConfig
 from .models import ClipSpec, SentenceSpan, Transcript
+from .retry import retry_with_backoff
 
 logger = logging.getLogger(__name__)
 
@@ -172,14 +173,19 @@ class ViralClipPicker:
             from groq import Groq
 
             client = Groq(api_key=self.config.groq_api_key)
-            response = client.chat.completions.create(
-                model=self.config.groq_model,
-                temperature=0.3,
-                response_format={"type": "json_object"},
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt},
-                ],
+            response = retry_with_backoff(
+                lambda: client.chat.completions.create(
+                    model=self.config.groq_model,
+                    temperature=0.3,
+                    response_format={"type": "json_object"},
+                    messages=[
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                ),
+                operation_name="Groq chat.completions",
+                max_attempts=3,
+                base_delay_sec=2.0,
             )
             raw_content = response.choices[0].message.content or ""
             clips = self.parse_llm_response(raw_content, sentences, video_duration, max_clips)

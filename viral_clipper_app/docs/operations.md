@@ -50,6 +50,11 @@
 - **Причина.** Изменения в `processed.json` не попали в репозиторий (например, у `GITHUB_TOKEN` отсутствуют права на запись).
 - **Решение.** Убедитесь, что в `.github/workflows/workflow.yml` указано `permissions: contents: write`, а в настройках репозитория (**Settings → Actions → General → Workflow permissions**) включено **Read and write permissions**.
 
+### Ошибка `Sign in to confirm you're not a bot` при скачивании с YouTube в GitHub Actions
+
+- **Причина.** YouTube временно ограничил IP-адрес облачного раннера GitHub.
+- **Решение.** Экспортируйте cookies для YouTube в формате Netscape (`cookies.txt`) через расширение браузера (например, «Get cookies.txt LOCALLY») и сохраните содержимое в секрет GitHub `YT_COOKIES`.
+
 ## См. также
 
 - [Настройка параметров и секретов](configuration.md)
