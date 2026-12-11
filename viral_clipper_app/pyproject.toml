@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=69.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "viral-clipper"
+version = "1.0.0"
+description = "Модульный конвейер автоматической нарезки и публикации вертикальных коротких видео"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "yt-dlp>=2024.12.13",
+    "faster-whisper>=1.1.0",
+    "groq>=0.13.0",
+    "requests>=2.32.3",
+    "vk-api>=11.9.9",
+    "google-api-python-client>=2.154.0",
+    "google-auth>=2.36.0",
+    "google-auth-oauthlib>=1.2.1",
+    "python-dotenv>=1.0.1",
+]
+
+[project.scripts]
+viral-clipper = "viral_clipper.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
