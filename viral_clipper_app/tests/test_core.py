@@ -179,5 +179,53 @@ class SubtitlesTests(unittest.TestCase):
         self.assertIn(r"{\c&H0000D7FF&}РАЗ{\c&H00FFFFFF&}", content)
 
 
+class DownloaderTests(unittest.TestCase):
+    def _import_downloader_module(self):
+        import importlib
+        import sys
+        import types
+
+        if "yt_dlp" not in sys.modules:
+            stub_ytdlp = types.ModuleType("yt_dlp")
+            stub_utils = types.ModuleType("yt_dlp.utils")
+
+            class _DownloadError(Exception):
+                pass
+
+            stub_utils.DownloadError = _DownloadError
+            stub_ytdlp.utils = stub_utils
+
+            class _DummyYDL:
+                def __init__(self, opts):
+                    self.opts = opts
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+            stub_ytdlp.YoutubeDL = _DummyYDL
+            sys.modules["yt_dlp"] = stub_ytdlp
+            sys.modules["yt_dlp.utils"] = stub_utils
+
+        return importlib.import_module("viral_clipper.downloader")
+
+    def test_base_ydl_opts_enables_js_runtimes_and_remote_components(self) -> None:
+        mod = self._import_downloader_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = AppConfig(yt_source_url="https://www.youtube.com/@TheBrainDit")
+            dl = mod.VideoDownloader(cfg, StateStore(Path(tmp) / "processed.json"))
+            opts = dl._base_ydl_opts(None)
+            self.assertEqual(opts["no_warnings"], False)
+            self.assertEqual(opts["remote_components"], {"ejs:github"})
+            self.assertTrue(any(k in opts["js_runtimes"] for k in ("deno", "node")))
+            self.assertTrue(mod._should_retry_without_cookies("Requested format is not available"))
+            self.assertTrue(mod._should_retry_without_cookies("No video formats found!"))
+            self.assertTrue(mod._should_retry_without_cookies("This content isn't available."))
+            self.assertFalse(mod._should_retry_without_cookies("Sign in to confirm you're not a bot"))
+
+
 if __name__ == "__main__":
     unittest.main()
+

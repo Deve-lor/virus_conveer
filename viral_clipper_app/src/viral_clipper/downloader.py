@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,15 @@ from .models import VideoMeta
 from .state import StateStore
 
 logger = logging.getLogger(__name__)
+
+
+def _should_retry_without_cookies(error_msg: str) -> bool:
+    lowered = error_msg.lower()
+    return (
+        "content isn" in lowered
+        or "requested format is not available" in lowered
+        or "no video formats found" in lowered
+    )
 
 
 class VideoDownloader:
@@ -46,17 +56,35 @@ class VideoDownloader:
             pass
         return cookie_path
 
-    def _base_ydl_opts(self, cookie_file: Path | None) -> dict[str, Any]:
+    @staticmethod
+    def _detect_js_runtimes() -> dict[str, dict[str, Any]]:
+        runtimes: dict[str, dict[str, Any]] = {}
+        if shutil.which("deno"):
+            runtimes["deno"] = {}
+        if shutil.which("node"):
+            runtimes["node"] = {}
+        if not runtimes:
+            runtimes = {"deno": {}, "node": {}}
+        return runtimes
+
+    def _base_ydl_opts(
+        self,
+        cookie_file: Path | None,
+        *,
+        player_clients: list[str] | None = None,
+    ) -> dict[str, Any]:
         opts: dict[str, Any] = {
             "quiet": True,
-            "no_warnings": True,
+            "no_warnings": False,
             "socket_timeout": 30,
             "retries": 3,
+            "js_runtimes": self._detect_js_runtimes(),
+            "remote_components": {"ejs:github"},
         }
         if cookie_file is not None:
             opts["cookiefile"] = str(cookie_file)
-        else:
-            opts["extractor_args"] = {"youtube": {"player_client": ["tv_simply", "android_vr", "web"]}}
+        if player_clients:
+            opts["extractor_args"] = {"youtube": {"player_client": player_clients}}
         return opts
 
     def _fetch_candidate_entries(self, cookie_file: Path | None) -> list[dict[str, Any]]:
@@ -132,8 +160,11 @@ class VideoDownloader:
                 )
 
                 effective_cookie_file = cookie_file
+                effective_clients: list[str] | None = None
+                probe_format = "bv*[height<=1080]+ba/b[height<=1080]/bv*+ba/b/best"
                 probe_opts = {
-                    **self._base_ydl_opts(effective_cookie_file),
+                    **self._base_ydl_opts(effective_cookie_file, player_clients=effective_clients),
+                    "format": probe_format,
                     "skip_download": True,
                 }
                 meta = None
@@ -142,16 +173,24 @@ class VideoDownloader:
                         meta = ydl.extract_info(video_url, download=False)
                 except yt_dlp.utils.DownloadError as exc:
                     msg = str(exc)
-                    if effective_cookie_file is not None and "content isn" in msg.lower():
+                    if _should_retry_without_cookies(msg):
+                        fallback_clients = ["android_vr", "default"]
                         logger.warning(
-                            "Cookies отклонены для %s (%s). Пробуем запрос без cookies...",
+                            "Повторный запрос метаданных для %s без cookies / через fallback-клиенты (%s)...",
                             video_id,
                             msg,
                         )
                         try:
-                            with yt_dlp.YoutubeDL({**self._base_ydl_opts(None), "skip_download": True}) as ydl:
+                            with yt_dlp.YoutubeDL(
+                                {
+                                    **self._base_ydl_opts(None, player_clients=fallback_clients),
+                                    "format": probe_format,
+                                    "skip_download": True,
+                                }
+                            ) as ydl:
                                 meta = ydl.extract_info(video_url, download=False)
                             effective_cookie_file = None
+                            effective_clients = fallback_clients
                         except yt_dlp.utils.DownloadError as fallback_exc:
                             msg = str(fallback_exc)
                     if meta is None:
@@ -196,9 +235,10 @@ class VideoDownloader:
 
                 logger.info("Скачивание нового видео: %s (%s, %.1f сек)", title, video_id, duration)
                 output_template = str(download_dir / f"{video_id}.%(ext)s")
+                dl_format = "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/bv*+ba/b"
                 dl_opts = {
-                    **self._base_ydl_opts(effective_cookie_file),
-                    "format": "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b",
+                    **self._base_ydl_opts(effective_cookie_file, player_clients=effective_clients),
+                    "format": dl_format,
                     "merge_output_format": "mp4",
                     "outtmpl": output_template,
                     "noplaylist": True,

@@ -30,6 +30,11 @@ jobs:
           cache: "pip"
           cache-dependency-path: viral_clipper_app/requirements.txt
 
+      - name: Set up Deno (JS runtime for yt-dlp)
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
       - name: Install system dependencies (ffmpeg & fonts)
         run: |
           sudo apt-get update
