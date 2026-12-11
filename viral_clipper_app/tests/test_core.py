@@ -24,13 +24,15 @@ from viral_clipper.viral_picker import (
 
 class ConfigTests(unittest.TestCase):
     def test_from_env_clamps_max_clips_to_ten(self) -> None:
-        env = {
-            "YT_SOURCE_URL": "https://www.youtube.com/@test/videos",
-            "MAX_CLIPS": "15",
-            "MAX_VIDEOS_PER_RUN": "2",
-        }
-        with patch.dict(os.environ, env, clear=True):
-            cfg = AppConfig.from_env(load_dotenv_file=False)
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {
+                "YT_SOURCE_URL": "https://www.youtube.com/@test/videos",
+                "MAX_CLIPS": "15",
+                "MAX_VIDEOS_PER_RUN": "2",
+                "SETTINGS_FILE": str(Path(tmp) / "missing_settings.json"),
+            }
+            with patch.dict(os.environ, env, clear=True):
+                cfg = AppConfig.from_env(load_dotenv_file=False)
         self.assertEqual(cfg.max_clips, 10)
         self.assertEqual(cfg.max_videos_per_run, 2)
 
@@ -68,12 +70,14 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg.video_preset, "ultrafast")
 
     def test_resolve_source_targets_supports_urls_and_search_queries(self) -> None:
-        env = {
-            "YT_SOURCE_URL": "https://www.youtube.com/@ch1/videos, https://www.youtube.com/@ch2/videos",
-            "YT_SEARCH_QUERY": "подкаст бизнес, ytsearch5:интервью",
-        }
-        with patch.dict(os.environ, env, clear=True):
-            cfg = AppConfig.from_env(load_dotenv_file=False)
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {
+                "YT_SOURCE_URL": "https://www.youtube.com/@ch1/videos, https://www.youtube.com/@ch2/videos",
+                "YT_SEARCH_QUERY": "подкаст бизнес, ytsearch5:интервью",
+                "SETTINGS_FILE": str(Path(tmp) / "missing_settings.json"),
+            }
+            with patch.dict(os.environ, env, clear=True):
+                cfg = AppConfig.from_env(load_dotenv_file=False)
         self.assertEqual(
             cfg.resolve_source_targets(),
             [
