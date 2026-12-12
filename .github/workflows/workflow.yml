@@ -77,8 +77,8 @@ jobs:
           if command -v docker >/dev/null 2>&1; then
             docker run --name bgutil-provider -d --init -p 127.0.0.1:4416:4416 brainicism/bgutil-ytdlp-pot-provider:latest || echo "::warning::Не удалось запустить bgutil PO Token контейнер, продолжаем без него."
             for i in $(seq 1 15); do
-              if curl -sf http://127.0.0.1:4416/ping >/dev/null 2>&1; then
-                echo "bgutil PO Token server ready"
+              if PING_RESP=$(curl -sf http://127.0.0.1:4416/ping 2>/dev/null); then
+                echo "bgutil PO Token server ready: ${PING_RESP}"
                 break
               fi
               sleep 1

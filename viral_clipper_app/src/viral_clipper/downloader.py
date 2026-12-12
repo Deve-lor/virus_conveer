@@ -290,15 +290,21 @@ class VideoDownloader:
 
         for target in ytdlp_targets:
             info = None
+            active_opts = {
+                **self._base_ydl_opts(cookie_file),
+                "extract_flat": True,
+                "playlistend": self.config.playlist_scan_limit,
+                "ignoreerrors": True,
+            }
             try:
-                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                with yt_dlp.YoutubeDL(active_opts) as ydl:
                     info = ydl.extract_info(target, download=False)
             except Exception as exc:
                 logger.warning("Не удалось получить список видео для источника %s: %s", target, exc)
                 if cookie_file is not None and _should_retry_without_cookies(str(exc)):
                     try:
                         no_cookie_opts = {
-                            **self._base_ydl_opts(None, player_clients=["mweb", "android_vr", "tv", "default"]),
+                            **self._base_ydl_opts(None, player_clients=["mweb", "web", "android_vr", "tv", "default"]),
                             "extract_flat": True,
                             "playlistend": self.config.playlist_scan_limit,
                             "ignoreerrors": True,
@@ -324,12 +330,26 @@ class VideoDownloader:
 
         return collected
 
+    def _log_pot_server_status(self) -> None:
+        base_url = self.config.yt_pot_base_url.strip() or "http://127.0.0.1:4416"
+        try:
+            status_code, payload, _ = self._http_get_json(f"{base_url.rstrip('/')}/ping", {})
+            if status_code < 400:
+                logger.info("PO Token сервер активен (%s, версия=%s).", base_url, payload.get("version", "?"))
+                return
+        except Exception:
+            pass
+        if self.config.yt_pot_base_url.strip():
+            logger.warning("PO Token сервер (%s) недоступен, YouTube может требовать cookies/прокси.", base_url)
+
     def download_next(self, download_dir: Path) -> VideoMeta | None:
         """Находит и скачивает первое подходящее необработанное видео из источников."""
         download_dir.mkdir(parents=True, exist_ok=True)
         cookie_file = self._prepare_cookie_file(download_dir)
+        self._log_pot_server_status()
         bot_blocked = False
         consecutive_bot_blocks = 0
+        max_consecutive_bot_blocks = 15
         download_errors: list[str] = []
 
         try:
@@ -393,8 +413,13 @@ class VideoDownloader:
                 except yt_dlp.utils.DownloadError as exc:
                     msg = str(exc)
                     initial_bot_blocked = _is_bot_blocked(msg)
+                    if cookie_file is not None and "cookies are no longer valid" in msg.lower():
+                        logger.warning(
+                            "Обнаружены недействительные YouTube cookies — отключаем cookiefile для оставшихся попыток."
+                        )
+                        cookie_file = None
                     if _should_retry_without_cookies(msg):
-                        fallback_clients = ["mweb", "android_vr", "tv", "default"]
+                        fallback_clients = ["mweb", "web", "android_vr", "tv", "default"]
                         logger.warning(
                             "Повторный запрос метаданных для %s без cookies / через fallback-клиенты (%s)...",
                             video_id,
@@ -422,7 +447,7 @@ class VideoDownloader:
                             consecutive_bot_blocks = 0
                         download_errors.append(f"{video_id}: {msg}")
                         logger.warning("Пропуск недоступного видео %s: %s", video_id, msg)
-                        if consecutive_bot_blocks >= 4:
+                        if consecutive_bot_blocks >= max_consecutive_bot_blocks:
                             logger.error(
                                 "Обнаружена серийная блокировка YouTube (%d видео подряд). Останавливаем перебор.",
                                 consecutive_bot_blocks,
@@ -483,7 +508,7 @@ class VideoDownloader:
                         consecutive_bot_blocks += 1
                     download_errors.append(f"{video_id}: {msg}")
                     logger.warning("Ошибка скачивания видео %s (%s): %s", video_id, title, msg)
-                    if consecutive_bot_blocks >= 4:
+                    if consecutive_bot_blocks >= max_consecutive_bot_blocks:
                         logger.error(
                             "Обнаружена серийная блокировка YouTube при скачивании. Останавливаем перебор."
                         )

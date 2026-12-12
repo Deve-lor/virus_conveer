@@ -381,12 +381,7 @@ class DownloaderTests(unittest.TestCase):
             candidates = [
                 {"id": "live1", "title": "Live", "live_status": "is_live"},
                 {"id": "long1", "title": "Very Long", "duration": 20000},
-                {"id": "b1"},
-                {"id": "b2"},
-                {"id": "b3"},
-                {"id": "b4"},
-                {"id": "b5"},
-                {"id": "b6"},
+                *[({"id": f"b{i}"}) for i in range(1, 19)],
             ]
 
             with (
@@ -398,8 +393,8 @@ class DownloaderTests(unittest.TestCase):
 
             self.assertTrue(state.is_processed("long1"))
             self.assertFalse(any("live1" in u or "long1" in u for u in probed_urls))
-            # 4 consecutive bot blocks × 2 attempts each (default + fallback), b5 and b6 skipped
-            self.assertFalse(any("b5" in u or "b6" in u for u in probed_urls))
+            # 15 consecutive bot blocks × 2 attempts each, b16..b18 skipped
+            self.assertFalse(any("b16" in u or "b17" in u or "b18" in u for u in probed_urls))
 
 
 class UpgradeFeaturesTests(unittest.TestCase):
