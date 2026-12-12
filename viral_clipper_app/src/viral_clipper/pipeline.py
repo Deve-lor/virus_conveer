@@ -166,5 +166,10 @@ class ViralPipeline:
         finally:
             shutil.rmtree(self.config.work_dir, ignore_errors=True)
 
-        logger.info("Работа конвейера завершена. Обработано видео за запуск: %d", processed_count)
+        if processed_count == 0:
+            logger.warning(
+                "Работа конвейера завершена без новых клипов: все найденные видео уже обработаны или отфильтрованы."
+            )
+        else:
+            logger.info("Работа конвейера завершена. Обработано видео за запуск: %d", processed_count)
         return processed_count

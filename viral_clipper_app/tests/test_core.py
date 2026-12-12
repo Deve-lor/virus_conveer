@@ -314,6 +314,88 @@ class DownloaderTests(unittest.TestCase):
 
             self.assertEqual([e["id"] for e in entries], ["v3", "v2"])
 
+    def test_download_next_raises_when_processed_exist_and_preserves_bot_flag(self) -> None:
+        mod = self._import_downloader_module()
+        from viral_clipper.exceptions import DownloadError
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state = StateStore(Path(tmp) / "processed.json")
+            state.mark_video("already_done", "Already Done", status="done", clips_count=3)
+            cfg = AppConfig(yt_search_query="тест", yt_cookies="example.com\tTRUE\t/\tTRUE\t0\tSID\tabc")
+            dl = mod.VideoDownloader(cfg, state)
+
+            class _FakeYDL:
+                def __init__(self, opts):
+                    self.opts = opts
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+                def extract_info(self, url, download=False):
+                    if "cookiefile" in self.opts:
+                        raise mod.yt_dlp.utils.DownloadError("Sign in to confirm you’re not a bot")
+                    raise mod.yt_dlp.utils.DownloadError("Requested format is not available")
+
+            with (
+                patch.object(dl, "_fetch_candidate_entries", return_value=[{"id": "already_done"}, {"id": "vid_bot"}]),
+                patch.object(mod.yt_dlp, "YoutubeDL", _FakeYDL),
+            ):
+                with self.assertRaises(DownloadError) as ctx:
+                    dl.download_next(Path(tmp) / "dl")
+
+            self.assertIn("Sign in to confirm", str(ctx.exception))
+
+    def test_download_next_prefilters_flat_entries_and_fails_fast_on_bot_blocks(self) -> None:
+        mod = self._import_downloader_module()
+        from viral_clipper.exceptions import DownloadError
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state = StateStore(Path(tmp) / "processed.json")
+            cfg = AppConfig(yt_search_query="тест", max_video_duration_sec=3600.0)
+            dl = mod.VideoDownloader(cfg, state)
+
+            probed_urls: list[str] = []
+
+            class _FakeYDL:
+                def __init__(self, opts):
+                    self.opts = opts
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+                def extract_info(self, url, download=False):
+                    probed_urls.append(url)
+                    raise mod.yt_dlp.utils.DownloadError("Sign in to confirm you're not a bot")
+
+            candidates = [
+                {"id": "live1", "title": "Live", "live_status": "is_live"},
+                {"id": "long1", "title": "Very Long", "duration": 20000},
+                {"id": "b1"},
+                {"id": "b2"},
+                {"id": "b3"},
+                {"id": "b4"},
+                {"id": "b5"},
+                {"id": "b6"},
+            ]
+
+            with (
+                patch.object(dl, "_fetch_candidate_entries", return_value=candidates),
+                patch.object(mod.yt_dlp, "YoutubeDL", _FakeYDL),
+            ):
+                with self.assertRaises(DownloadError):
+                    dl.download_next(Path(tmp) / "dl")
+
+            self.assertTrue(state.is_processed("long1"))
+            self.assertFalse(any("live1" in u or "long1" in u for u in probed_urls))
+            # 4 consecutive bot blocks × 2 attempts each (default + fallback), b5 and b6 skipped
+            self.assertFalse(any("b5" in u or "b6" in u for u in probed_urls))
+
 
 class UpgradeFeaturesTests(unittest.TestCase):
     def test_parse_groq_verbose_transcription_extracts_words_and_segments(self) -> None:

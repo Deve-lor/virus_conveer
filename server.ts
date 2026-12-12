@@ -20,6 +20,7 @@ import { DEFAULT_CLIPPER_SETTINGS, sanitizeClipperSettings } from './src/utils/s
 const PORT = 3000;
 const DEFAULT_REPO = 'Deve-lor/virus_conveer';
 const PYTHON_APP_DIR = path.resolve(process.cwd(), 'viral_clipper_app');
+const PYDEPS_DIR = path.join(PYTHON_APP_DIR, '.pydeps');
 const SETTINGS_FILE_PATH = path.join(PYTHON_APP_DIR, 'clipper_settings.json');
 
 const INTEGRATION_KEYS: Array<{ key: string; label: string }> = [
@@ -39,6 +40,7 @@ const INTEGRATION_KEYS: Array<{ key: string; label: string }> = [
 interface RunnerState {
   process: ChildProcessWithoutNullStreams | null;
   running: boolean;
+  stopRequested: boolean;
   activeMode: 'pipeline' | 'tests' | null;
   lastExitCode: number | null;
   startedAt: string | null;
@@ -49,6 +51,7 @@ interface RunnerState {
 const runner: RunnerState = {
   process: null,
   running: false,
+  stopRequested: false,
   activeMode: null,
   lastExitCode: null,
   startedAt: null,
@@ -78,6 +81,111 @@ function checkBinaryAvailable(bin: string, args: string[]): boolean {
 
 const pythonAvailable = checkBinaryAvailable('python3', ['--version']);
 const ffmpegAvailable = checkBinaryAvailable('ffmpeg', ['-version']);
+
+function buildPythonEnv(): NodeJS.ProcessEnv {
+  const pythonPaths = [path.join(PYTHON_APP_DIR, 'src'), PYDEPS_DIR];
+  const existingPythonPath = process.env.PYTHONPATH?.trim();
+  if (existingPythonPath) {
+    pythonPaths.push(existingPythonPath);
+  }
+  return {
+    ...process.env,
+    PYTHONPATH: pythonPaths.join(path.delimiter),
+    PYTHONUNBUFFERED: '1',
+  };
+}
+
+function hasPythonRuntimeDeps(): boolean {
+  try {
+    execFileSync('python3', ['-c', 'import yt_dlp, faster_whisper, groq, requests, cv2'], {
+      cwd: PYTHON_APP_DIR,
+      env: buildPythonEnv(),
+      stdio: 'ignore',
+      timeout: 5000,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function runTrackedProcess(command: string, args: string[], env: NodeJS.ProcessEnv): Promise<number> {
+  return new Promise((resolve) => {
+    const child = spawn(command, args, {
+      cwd: PYTHON_APP_DIR,
+      env,
+    });
+    runner.process = child;
+
+    const handleChunk = (chunk: Buffer) => {
+      for (const line of chunk.toString('utf-8').split('\n')) {
+        if (line.trim()) {
+          appendLog(line);
+        }
+      }
+    };
+
+    child.stdout.on('data', handleChunk);
+    child.stderr.on('data', handleChunk);
+    child.on('error', (err) => {
+      appendLog(`[ERROR] Не удалось запустить процесс: ${err.message}`);
+      runner.process = null;
+      resolve(1);
+    });
+    child.on('close', (code) => {
+      runner.process = null;
+      resolve(code ?? 1);
+    });
+  });
+}
+
+async function ensurePythonRuntimeDeps(env: NodeJS.ProcessEnv): Promise<boolean> {
+  if (hasPythonRuntimeDeps()) {
+    return true;
+  }
+
+  appendLog('[SETUP] Локальные Python-зависимости не найдены в .pydeps — начинаю установку...');
+
+  if (!checkBinaryAvailable('python3', ['-m', 'pip', '--version'])) {
+    appendLog('[SETUP] pip не найден — загружаю get-pip.py...');
+    const resp = await fetch('https://bootstrap.pypa.io/get-pip.py');
+    if (!resp.ok) {
+      appendLog(`[ERROR] Не удалось скачать get-pip.py (HTTP ${resp.status}).`);
+      return false;
+    }
+    const scriptText = await resp.text();
+    const getPipPath = '/tmp/get-pip.py';
+    fs.writeFileSync(getPipPath, scriptText, 'utf-8');
+    if (runner.stopRequested) {
+      return false;
+    }
+    const pipBootstrapCode = await runTrackedProcess(
+      'python3',
+      [getPipPath, '--user', '--break-system-packages'],
+      env,
+    );
+    if (pipBootstrapCode !== 0 || runner.stopRequested) {
+      appendLog('[ERROR] Не удалось установить pip для локального запуска.');
+      return false;
+    }
+  }
+
+  fs.rmSync(PYDEPS_DIR, { recursive: true, force: true });
+  fs.mkdirSync(PYDEPS_DIR, { recursive: true });
+  appendLog('[SETUP] Устанавливаю пакеты из viral_clipper_app/requirements.txt в .pydeps...');
+  const installCode = await runTrackedProcess(
+    'python3',
+    ['-m', 'pip', 'install', '--no-cache-dir', '--target', PYDEPS_DIR, '-r', 'requirements.txt'],
+    env,
+  );
+  if (installCode !== 0 || runner.stopRequested) {
+    appendLog('[ERROR] Установка Python-зависимостей завершилась с ошибкой.');
+    return false;
+  }
+
+  appendLog('[SETUP] Python-зависимости готовы.');
+  return hasPythonRuntimeDeps();
+}
 
 function githubHeaders(): Record<string, string> {
   const headers: Record<string, string> = {
@@ -475,56 +583,52 @@ async function startServer(): Promise<void> {
 
     runner.logs = [];
     runner.running = true;
+    runner.stopRequested = false;
     runner.activeMode = mode;
     runner.lastExitCode = null;
     runner.startedAt = new Date().toISOString();
     runner.finishedAt = null;
-    appendLog(`> python3 ${args.join(' ')}`);
 
-    const child = spawn('python3', args, {
-      cwd: PYTHON_APP_DIR,
-      env: {
-        ...process.env,
-        PYTHONPATH: path.join(PYTHON_APP_DIR, 'src'),
-        PYTHONUNBUFFERED: '1',
-      },
-    });
-    runner.process = child;
+    const env = buildPythonEnv();
 
-    const handleChunk = (chunk: Buffer) => {
-      for (const line of chunk.toString('utf-8').split('\n')) {
-        if (line.trim()) {
-          appendLog(line);
+    void (async () => {
+      let exitCode = 1;
+      try {
+        if (mode === 'pipeline') {
+          const depsReady = await ensurePythonRuntimeDeps(env);
+          if (!depsReady || runner.stopRequested) {
+            appendLog('[EXIT] Процесс завершён с кодом 1');
+            runner.lastExitCode = 1;
+            return;
+          }
         }
+        appendLog(`> python3 ${args.join(' ')}`);
+        exitCode = await runTrackedProcess('python3', args, env);
+        appendLog(`[EXIT] Процесс завершён с кодом ${exitCode}`);
+        runner.lastExitCode = exitCode;
+      } catch (err) {
+        appendLog(`[ERROR] Ошибка локального запуска: ${err instanceof Error ? err.message : String(err)}`);
+        appendLog('[EXIT] Процесс завершён с кодом 1');
+        runner.lastExitCode = 1;
+      } finally {
+        runner.running = false;
+        runner.process = null;
+        runner.finishedAt = new Date().toISOString();
       }
-    };
-
-    child.stdout.on('data', handleChunk);
-    child.stderr.on('data', handleChunk);
-    child.on('error', (err) => {
-      appendLog(`[ERROR] Не удалось запустить процесс: ${err.message}`);
-      runner.running = false;
-      runner.process = null;
-      runner.lastExitCode = 1;
-      runner.finishedAt = new Date().toISOString();
-    });
-    child.on('close', (code) => {
-      appendLog(`[EXIT] Процесс завершён с кодом ${code ?? 1}`);
-      runner.running = false;
-      runner.process = null;
-      runner.lastExitCode = code ?? 1;
-      runner.finishedAt = new Date().toISOString();
-    });
+    })();
 
     res.json({ ok: true, mode });
   });
 
   app.post('/api/local/stop', (_req: Request, res: Response) => {
-    if (!runner.running || !runner.process) {
+    if (!runner.running) {
       res.status(400).json({ error: 'Нет активного процесса.' });
       return;
     }
-    runner.process.kill('SIGTERM');
+    runner.stopRequested = true;
+    if (runner.process) {
+      runner.process.kill('SIGTERM');
+    }
     appendLog('[STOP] Отправлен сигнал завершения SIGTERM');
     res.json({ ok: true });
   });

@@ -107,6 +107,23 @@ jobs:
             fi
           fi
 
+      - name: Summarize generated clips
+        if: always()
+        run: |
+          TIKTOK_COUNT=$(find output/tiktok -maxdepth 1 -type f -name '*.mp4' 2>/dev/null | wc -l | tr -d ' ')
+          IG_COUNT=$(find output/instagram -maxdepth 1 -type f -name '*.mp4' 2>/dev/null | wc -l | tr -d ' ')
+          echo "Создано клипов: TikTok=${TIKTOK_COUNT}, Instagram=${IG_COUNT}"
+          if [ -n "$GITHUB_STEP_SUMMARY" ]; then
+            {
+              echo "### Итоги нарезки"
+              echo "- TikTok клипов: **${TIKTOK_COUNT}**"
+              echo "- Instagram клипов: **${IG_COUNT}**"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ "$TIKTOK_COUNT" = "0" ] && [ "$IG_COUNT" = "0" ]; then
+            echo "::warning::Клипы не были созданы в этом запуске, поэтому артефакт не сформирован."
+          fi
+
       - name: Upload TikTok & Instagram clips artifact
         if: always()
         uses: actions/upload-artifact@v4
@@ -116,5 +133,5 @@ jobs:
             viral_clipper_app/output/tiktok/
             viral_clipper_app/output/instagram/
             viral_clipper_app/failed_postings.log
-          if-no-files-found: ignore
+          if-no-files-found: warn
           retention-days: 14

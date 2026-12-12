@@ -36,15 +36,22 @@ def parse_iso8601_duration(value: str) -> float:
     return float(days * 86400 + hours * 3600 + minutes * 60 + seconds)
 
 
+def _is_bot_blocked(error_msg: str) -> bool:
+    lowered = error_msg.lower()
+    return (
+        "not a bot" in lowered
+        or "sign in to confirm" in lowered
+        or "cookies are no longer valid" in lowered
+    )
+
+
 def _should_retry_without_cookies(error_msg: str) -> bool:
     lowered = error_msg.lower()
     return (
         "content isn" in lowered
         or "requested format is not available" in lowered
         or "no video formats found" in lowered
-        or "sign in to confirm" in lowered
-        or "not a bot" in lowered
-        or "cookies are no longer valid" in lowered
+        or _is_bot_blocked(error_msg)
     )
 
 
@@ -277,12 +284,24 @@ class VideoDownloader:
                 ytdlp_targets.append(f"{prefix}{self.config.playlist_scan_limit}:{query}")
 
         for target in ytdlp_targets:
+            info = None
             try:
                 with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                     info = ydl.extract_info(target, download=False)
             except Exception as exc:
                 logger.warning("Не удалось получить список видео для источника %s: %s", target, exc)
-                continue
+                if cookie_file is not None and _should_retry_without_cookies(str(exc)):
+                    try:
+                        no_cookie_opts = {
+                            **self._base_ydl_opts(None, player_clients=["android_vr", "tv", "default"]),
+                            "extract_flat": True,
+                            "playlistend": self.config.playlist_scan_limit,
+                            "ignoreerrors": True,
+                        }
+                        with yt_dlp.YoutubeDL(no_cookie_opts) as ydl:
+                            info = ydl.extract_info(target, download=False)
+                    except Exception as retry_exc:
+                        logger.warning("Повтор без cookies для %s тоже не удался: %s", target, retry_exc)
 
             if not info:
                 continue
@@ -305,8 +324,8 @@ class VideoDownloader:
         download_dir.mkdir(parents=True, exist_ok=True)
         cookie_file = self._prepare_cookie_file(download_dir)
         bot_blocked = False
+        consecutive_bot_blocks = 0
         download_errors: list[str] = []
-        handled_or_skipped = 0
 
         try:
             candidates = self._fetch_candidate_entries(cookie_file)
@@ -317,8 +336,35 @@ class VideoDownloader:
             for entry in candidates:
                 video_id = str(entry["id"])
                 if self.state.is_processed(video_id):
-                    handled_or_skipped += 1
                     continue
+
+                flat_live_status = str(entry.get("live_status") or "").lower()
+                if entry.get("is_live") or flat_live_status in {"is_live", "is_upcoming"}:
+                    logger.info("Пропуск активной трансляции (из списка): %s (%s)", entry.get("title") or video_id, video_id)
+                    continue
+
+                flat_duration = entry.get("duration")
+                if isinstance(flat_duration, (int, float)) and flat_duration > 0:
+                    flat_title = str(entry.get("title") or video_id)
+                    if float(flat_duration) < self.config.min_video_duration_sec:
+                        logger.info(
+                            "Пропуск короткого ролика (%.1f < %.1f сек): %s (%s)",
+                            float(flat_duration),
+                            self.config.min_video_duration_sec,
+                            flat_title,
+                            video_id,
+                        )
+                        self.state.mark_video(video_id, flat_title, status="skipped_too_short")
+                        continue
+                    if float(flat_duration) > self.config.max_video_duration_sec:
+                        logger.warning(
+                            "Пропуск видео длиннее допустимого лимита (%.1f сек): %s (%s)",
+                            float(flat_duration),
+                            flat_title,
+                            video_id,
+                        )
+                        self.state.mark_video(video_id, flat_title, status="skipped_too_long")
+                        continue
 
                 raw_url = entry.get("url") or entry.get("webpage_url") or ""
                 video_url = (
@@ -341,6 +387,7 @@ class VideoDownloader:
                         meta = ydl.extract_info(video_url, download=False)
                 except yt_dlp.utils.DownloadError as exc:
                     msg = str(exc)
+                    initial_bot_blocked = _is_bot_blocked(msg)
                     if _should_retry_without_cookies(msg):
                         fallback_clients = ["android_vr", "tv", "default"]
                         logger.warning(
@@ -362,24 +409,33 @@ class VideoDownloader:
                         except yt_dlp.utils.DownloadError as fallback_exc:
                             msg = str(fallback_exc)
                     if meta is None:
-                        if "not a bot" in msg or "Sign in to confirm" in msg:
+                        is_bot = initial_bot_blocked or _is_bot_blocked(msg)
+                        if is_bot:
                             bot_blocked = True
+                            consecutive_bot_blocks += 1
+                        else:
+                            consecutive_bot_blocks = 0
                         download_errors.append(f"{video_id}: {msg}")
                         logger.warning("Пропуск недоступного видео %s: %s", video_id, msg)
+                        if consecutive_bot_blocks >= 4:
+                            logger.error(
+                                "Обнаружена серийная блокировка YouTube (%d видео подряд). Останавливаем перебор.",
+                                consecutive_bot_blocks,
+                            )
+                            break
                         continue
 
                 if not meta:
                     continue
 
+                consecutive_bot_blocks = 0
                 title = str(meta.get("title") or video_id)
                 if meta.get("is_live"):
-                    handled_or_skipped += 1
                     logger.info("Пропуск активной трансляции: %s (%s)", title, video_id)
                     continue
 
                 duration = float(meta.get("duration") or 0.0)
                 if duration < self.config.min_video_duration_sec:
-                    handled_or_skipped += 1
                     logger.info(
                         "Пропуск короткого ролика (%.1f < %.1f сек): %s (%s)",
                         duration,
@@ -391,7 +447,6 @@ class VideoDownloader:
                     continue
 
                 if duration > self.config.max_video_duration_sec:
-                    handled_or_skipped += 1
                     logger.warning(
                         "Пропуск видео длиннее допустимого лимита (%.1f сек): %s (%s)",
                         duration,
@@ -418,10 +473,16 @@ class VideoDownloader:
                         raw_path = Path(ydl.prepare_filename(downloaded))
                 except yt_dlp.utils.DownloadError as exc:
                     msg = str(exc)
-                    if "not a bot" in msg or "Sign in to confirm" in msg:
+                    if _is_bot_blocked(msg):
                         bot_blocked = True
+                        consecutive_bot_blocks += 1
                     download_errors.append(f"{video_id}: {msg}")
                     logger.warning("Ошибка скачивания видео %s (%s): %s", video_id, title, msg)
+                    if consecutive_bot_blocks >= 4:
+                        logger.error(
+                            "Обнаружена серийная блокировка YouTube при скачивании. Останавливаем перебор."
+                        )
+                        break
                     continue
 
                 mp4_candidate = raw_path.with_suffix(".mp4")
@@ -443,11 +504,11 @@ class VideoDownloader:
                     "Обновите секрет YT_COOKIES (scripts/sync_cookies_to_github.py) или задайте YT_PROXY."
                 )
 
-            if download_errors and handled_or_skipped == 0:
+            if download_errors:
                 from .exceptions import DownloadError
 
                 raise DownloadError(
-                    f"Не удалось скачать ни одно из {len(download_errors)} видео. "
+                    f"Не удалось скачать ни одно из {len(download_errors)} доступных видео. "
                     f"Первая ошибка: {download_errors[0]}"
                 )
 

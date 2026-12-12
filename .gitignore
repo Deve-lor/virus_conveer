@@ -13,3 +13,5 @@ __pycache__/
 .venv/
 viral_clipper_app/tmp_work/
 viral_clipper_app/output/
+viral_clipper_app/.pydeps/
+.pydeps/
