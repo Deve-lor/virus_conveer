@@ -1,13 +1,18 @@
 import { Check, CloudUpload, RotateCcw, Save } from 'lucide-react';
 import type {
+  AiProvider,
   ClipperSettings,
   CropPosition,
+  FramingMode,
   SelectionMode,
   SubtitleHighlightColor,
+  TranscriptionBackend,
+  UniqualizeMode,
   VideoPreset,
   WhisperLanguage,
   WhisperModelSize,
   YouTubePrivacyStatus,
+  YouTubeSearchSort,
 } from '../types/dashboard.ts';
 import { summarizeClipperSettings } from '../utils/settings.ts';
 
@@ -177,6 +182,55 @@ export function SettingsView({
             />
           </div>
 
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="space-y-1.5">
+              <label htmlFor="cfg-search-sort" className="block text-xs font-medium text-slate-700">
+                Сортировка поиска
+              </label>
+              <select
+                id="cfg-search-sort"
+                value={settings.ytSearchSort}
+                onChange={(e) => update('ytSearchSort', e.target.value as YouTubeSearchSort)}
+                className="w-full px-3 py-2 text-xs text-slate-900 bg-slate-50 border border-slate-200 rounded-lg"
+              >
+                <option value="views_recent">По просмотрам</option>
+                <option value="relevance">По релевантности</option>
+                <option value="date">Сначала новые</option>
+              </select>
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="cfg-search-days" className="block text-xs font-medium text-slate-700">
+                Свежесть (дней)
+              </label>
+              <input
+                id="cfg-search-days"
+                type="number"
+                min={1}
+                max={365}
+                value={settings.ytSearchDays}
+                onChange={(e) => update('ytSearchDays', Number(e.target.value))}
+                className="w-full px-3 py-2 text-xs font-mono tabular-nums text-slate-900 bg-slate-50 border border-slate-200 rounded-lg"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="cfg-min-views" className="block text-xs font-medium text-slate-700">
+                Мин. просмотров
+              </label>
+              <input
+                id="cfg-min-views"
+                type="number"
+                min={0}
+                step={5000}
+                max={50000000}
+                value={settings.ytMinViews}
+                onChange={(e) => update('ytMinViews', Number(e.target.value))}
+                className="w-full px-3 py-2 text-xs font-mono tabular-nums text-slate-900 bg-slate-50 border border-slate-200 rounded-lg"
+              />
+            </div>
+          </div>
+
           <div className="grid grid-cols-2 gap-4">
             <div className="space-y-1.5">
               <label htmlFor="cfg-min-vid" className="block text-xs font-medium text-slate-700">
@@ -250,19 +304,38 @@ export function SettingsView({
             </p>
           </div>
 
-          <div className="space-y-1.5">
-            <label htmlFor="cfg-selection-mode" className="block text-xs font-medium text-slate-700">
-              Режим поиска моментов
-            </label>
-            <select
-              id="cfg-selection-mode"
-              value={settings.selectionMode}
-              onChange={(e) => update('selectionMode', e.target.value as SelectionMode)}
-              className="w-full px-3 py-2 text-xs text-slate-900 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
-            >
-              <option value="ai">Умный отбор через Groq AI (цельные смысловые сцены)</option>
-              <option value="even">Равномерная нарезка без AI (быстро и без лимитов LLM)</option>
-            </select>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="space-y-1.5">
+              <label htmlFor="cfg-selection-mode" className="block text-xs font-medium text-slate-700">
+                Режим поиска моментов
+              </label>
+              <select
+                id="cfg-selection-mode"
+                value={settings.selectionMode}
+                onChange={(e) => update('selectionMode', e.target.value as SelectionMode)}
+                className="w-full px-3 py-2 text-xs text-slate-900 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+              >
+                <option value="ai">Умный AI-отбор (сильный хук + смысл)</option>
+                <option value="even">Равномерная нарезка без AI</option>
+              </select>
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="cfg-ai-provider" className="block text-xs font-medium text-slate-700">
+                AI-провайдер для отбора
+              </label>
+              <select
+                id="cfg-ai-provider"
+                disabled={settings.selectionMode === 'even'}
+                value={settings.aiProvider}
+                onChange={(e) => update('aiProvider', e.target.value as AiProvider)}
+                className="w-full px-3 py-2 text-xs text-slate-900 bg-slate-50 border border-slate-200 rounded-lg disabled:opacity-50"
+              >
+                <option value="auto">Авто (Gemini 1M → Groq чанки)</option>
+                <option value="gemini">Только Gemini API (весь ролик целиком)</option>
+                <option value="groq">Только Groq Llama 3.3 (по всему видео)</option>
+              </select>
+            </div>
           </div>
 
           {settings.selectionMode === 'ai' && (
@@ -423,8 +496,22 @@ export function SettingsView({
           {/* Наглядный макет субтитров на тёмном кадре */}
           <div className="p-4 bg-slate-900 rounded-lg flex items-center justify-between gap-4">
             <div className="text-xs text-slate-400">
-              <div>Кадр: 1080×1920 ({settings.cropPosition === 'top' ? 'верх' : settings.cropPosition === 'bottom' ? 'низ' : 'центр'})</div>
-              <div className="mt-0.5">Слов в строке: {settings.enableSubtitles ? settings.wordsPerChunk : 'выкл'}</div>
+              <div>
+                Компоновка:{' '}
+                {settings.framingMode === 'blur_bg'
+                  ? '16:9 на размытом фоне'
+                  : settings.framingMode === 'face_track'
+                    ? 'Авто-трекинг лица 9:16'
+                    : `Кроп 9:16 (${settings.cropPosition === 'top' ? 'верх' : settings.cropPosition === 'bottom' ? 'низ' : 'центр'})`}
+              </div>
+              <div className="mt-0.5">
+                Уникализация:{' '}
+                {settings.uniqualizeMode === 'off'
+                  ? 'выкл'
+                  : settings.uniqualizeMode === 'medium'
+                    ? 'средняя (1.04×, тон, зум, зерно)'
+                    : 'лёгкая (1.02×, зум, цвет)'}
+              </div>
             </div>
             <div className="text-right font-bold tracking-wide uppercase text-sm text-white">
               {settings.enableSubtitles ? (
@@ -441,16 +528,51 @@ export function SettingsView({
             </div>
           </div>
 
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="space-y-1.5">
+              <label htmlFor="cfg-framing-mode" className="block text-xs font-medium text-slate-700">
+                Формат кадра 9:16
+              </label>
+              <select
+                id="cfg-framing-mode"
+                value={settings.framingMode}
+                onChange={(e) => update('framingMode', e.target.value as FramingMode)}
+                className="w-full px-3 py-2 text-xs text-slate-900 bg-slate-50 border border-slate-200 rounded-lg"
+              >
+                <option value="blur_bg">Размытый фон + весь кадр 16:9 (для шоу/подкастов)</option>
+                <option value="face_track">Авто-трекинг лица спикера (OpenCV)</option>
+                <option value="crop">Классический кроп 9:16</option>
+              </select>
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="cfg-uniqualize" className="block text-xs font-medium text-slate-700">
+                Уникализация (анти-дубль)
+              </label>
+              <select
+                id="cfg-uniqualize"
+                value={settings.uniqualizeMode}
+                onChange={(e) => update('uniqualizeMode', e.target.value as UniqualizeMode)}
+                className="w-full px-3 py-2 text-xs text-slate-900 bg-slate-50 border border-slate-200 rounded-lg"
+              >
+                <option value="off">Выкл (только громкость loudnorm)</option>
+                <option value="light">Лёгкая (скорость 1.02×, зум, цвет, без метаданных)</option>
+                <option value="medium">Средняя (1.04×, сдвиг тона, зум 1.06×, зерно)</option>
+              </select>
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="space-y-1.5">
               <label htmlFor="cfg-crop-pos" className="block text-xs font-medium text-slate-700">
-                Кадрирование 9:16
+                Вертикаль кропа
               </label>
               <select
                 id="cfg-crop-pos"
+                disabled={settings.framingMode === 'blur_bg'}
                 value={settings.cropPosition}
                 onChange={(e) => update('cropPosition', e.target.value as CropPosition)}
-                className="w-full px-3 py-2 text-xs text-slate-900 bg-slate-50 border border-slate-200 rounded-lg"
+                className="w-full px-3 py-2 text-xs text-slate-900 bg-slate-50 border border-slate-200 rounded-lg disabled:opacity-50"
               >
                 <option value="center">По центру</option>
                 <option value="top">Ближе к верху</option>
@@ -500,10 +622,26 @@ export function SettingsView({
             </p>
           </div>
 
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="space-y-1.5">
+              <label htmlFor="cfg-transcribe-backend" className="block text-xs font-medium text-slate-700">
+                Движок речи
+              </label>
+              <select
+                id="cfg-transcribe-backend"
+                value={settings.transcriptionBackend}
+                onChange={(e) => update('transcriptionBackend', e.target.value as TranscriptionBackend)}
+                className="w-full px-3 py-2 text-xs text-slate-900 bg-slate-50 border border-slate-200 rounded-lg"
+              >
+                <option value="auto">Авто (Groq → CPU)</option>
+                <option value="groq">Groq Whisper v3</option>
+                <option value="local">Локальный Whisper</option>
+              </select>
+            </div>
+
             <div className="space-y-1.5">
               <label htmlFor="cfg-whisper-model" className="block text-xs font-medium text-slate-700">
-                Модель Whisper
+                Локальная модель
               </label>
               <select
                 id="cfg-whisper-model"
@@ -511,10 +649,10 @@ export function SettingsView({
                 onChange={(e) => update('whisperModel', e.target.value as WhisperModelSize)}
                 className="w-full px-3 py-2 text-xs text-slate-900 bg-slate-50 border border-slate-200 rounded-lg"
               >
-                <option value="tiny">tiny (очень быстро, черново)</option>
-                <option value="base">base (в 2× быстрее small)</option>
-                <option value="small">small (оптимально для RU)</option>
-                <option value="medium">medium (макс. точность, медленно)</option>
+                <option value="tiny">tiny (быстро)</option>
+                <option value="base">base (в 2× быстрее)</option>
+                <option value="small">small (для RU)</option>
+                <option value="medium">medium (точнее)</option>
               </select>
             </div>
 

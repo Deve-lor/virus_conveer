@@ -27,7 +27,11 @@ class ViralPipeline:
         self.config = config
         self.state = StateStore(config.state_file)
         self.downloader = VideoDownloader(config, self.state)
-        self.transcriber = AudioTranscriber(model_size=config.whisper_model)
+        self.transcriber = AudioTranscriber(
+            model_size=config.whisper_model,
+            backend=config.transcription_backend,
+            groq_api_key=config.groq_api_key,
+        )
         self.picker = ViralClipPicker(config)
         self.clipper = VideoClipper(config)
         self.posters: list[BasePoster] = build_posters(config, self.state)
@@ -91,7 +95,7 @@ class ViralPipeline:
         clips_temp_dir = self.config.work_dir / "clips" / video.video_id
 
         try:
-            logger.info("Шаг 1/4: Транскрибация аудио (faster-whisper)...")
+            logger.info("Шаг 1/4: Транскрибация аудио (%s)...", self.config.transcription_backend)
             transcript = self.transcriber.transcribe(
                 video.filepath,
                 language=self.config.whisper_language,

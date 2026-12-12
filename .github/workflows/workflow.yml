@@ -78,7 +78,10 @@ jobs:
           YT_SOURCE_URL: ${{ secrets.YT_SOURCE_URL }}
           YT_SEARCH_QUERY: ${{ secrets.YT_SEARCH_QUERY }}
           YT_COOKIES: ${{ secrets.YT_COOKIES }}
+          YT_PROXY: ${{ secrets.YT_PROXY }}
+          YT_API_KEY: ${{ secrets.YT_API_KEY }}
           CLIPPER_SETTINGS_JSON: ${{ inputs.settings_json }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           TG_TOKEN: ${{ secrets.TG_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}

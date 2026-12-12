@@ -1,22 +1,31 @@
 import type {
+  AiProvider,
   ClipperSettings,
   CropPosition,
+  FramingMode,
   SelectionMode,
   SubtitleHighlightColor,
+  TranscriptionBackend,
+  UniqualizeMode,
   VideoPreset,
   WhisperLanguage,
   WhisperModelSize,
   YouTubePrivacyStatus,
+  YouTubeSearchSort,
 } from '../types/dashboard.ts';
 
 export const DEFAULT_CLIPPER_SETTINGS: ClipperSettings = {
   ytSourceUrl: '',
   ytSearchQuery: '',
+  ytSearchSort: 'views_recent',
+  ytSearchDays: 14,
+  ytMinViews: 0,
   minVideoDurationMin: 1.5,
   maxVideoDurationMin: 180,
   playlistScanLimit: 15,
   maxVideosPerRun: 1,
   selectionMode: 'ai',
+  aiProvider: 'auto',
   customPromptHint: '',
   maxClips: 5,
   minClipSec: 30,
@@ -26,9 +35,12 @@ export const DEFAULT_CLIPPER_SETTINGS: ClipperSettings = {
   wordsPerChunk: 3,
   subtitleFontSize: 68,
   subtitleHighlightColor: 'gold',
+  framingMode: 'blur_bg',
   cropPosition: 'center',
+  uniqualizeMode: 'light',
   videoPreset: 'medium',
   videoCrf: 21,
+  transcriptionBackend: 'auto',
   whisperModel: 'small',
   whisperLanguage: 'auto',
   publishTelegram: true,
@@ -68,11 +80,19 @@ export function sanitizeClipperSettings(raw: unknown): ClipperSettings {
   return {
     ytSourceUrl: typeof obj.ytSourceUrl === 'string' ? obj.ytSourceUrl.trim().slice(0, 1000) : d.ytSourceUrl,
     ytSearchQuery: typeof obj.ytSearchQuery === 'string' ? obj.ytSearchQuery.trim().slice(0, 500) : d.ytSearchQuery,
+    ytSearchSort: pickEnum<YouTubeSearchSort>(
+      obj.ytSearchSort,
+      ['views_recent', 'relevance', 'date'],
+      d.ytSearchSort,
+    ),
+    ytSearchDays: clampNumber(obj.ytSearchDays, d.ytSearchDays, 1, 365, true),
+    ytMinViews: clampNumber(obj.ytMinViews, d.ytMinViews, 0, 50_000_000, true),
     minVideoDurationMin,
     maxVideoDurationMin,
     playlistScanLimit: clampNumber(obj.playlistScanLimit, d.playlistScanLimit, 1, 50, true),
     maxVideosPerRun: clampNumber(obj.maxVideosPerRun, d.maxVideosPerRun, 1, 5, true),
     selectionMode: pickEnum<SelectionMode>(obj.selectionMode, ['ai', 'even'], d.selectionMode),
+    aiProvider: pickEnum<AiProvider>(obj.aiProvider, ['auto', 'gemini', 'groq'], d.aiProvider),
     customPromptHint:
       typeof obj.customPromptHint === 'string' ? obj.customPromptHint.trim().slice(0, 400) : d.customPromptHint,
     maxClips: clampNumber(obj.maxClips, d.maxClips, 1, 10, true),
@@ -87,9 +107,16 @@ export function sanitizeClipperSettings(raw: unknown): ClipperSettings {
       ['gold', 'green', 'cyan', 'white'],
       d.subtitleHighlightColor,
     ),
+    framingMode: pickEnum<FramingMode>(obj.framingMode, ['blur_bg', 'face_track', 'crop'], d.framingMode),
     cropPosition: pickEnum<CropPosition>(obj.cropPosition, ['center', 'top', 'bottom'], d.cropPosition),
+    uniqualizeMode: pickEnum<UniqualizeMode>(obj.uniqualizeMode, ['off', 'light', 'medium'], d.uniqualizeMode),
     videoPreset: pickEnum<VideoPreset>(obj.videoPreset, ['ultrafast', 'fast', 'medium'], d.videoPreset),
     videoCrf: clampNumber(obj.videoCrf, d.videoCrf, 18, 28, true),
+    transcriptionBackend: pickEnum<TranscriptionBackend>(
+      obj.transcriptionBackend,
+      ['auto', 'groq', 'local'],
+      d.transcriptionBackend,
+    ),
     whisperModel: pickEnum<WhisperModelSize>(obj.whisperModel, ['tiny', 'base', 'small', 'medium'], d.whisperModel),
     whisperLanguage: pickEnum<WhisperLanguage>(obj.whisperLanguage, ['auto', 'ru', 'en'], d.whisperLanguage),
     publishTelegram: typeof obj.publishTelegram === 'boolean' ? obj.publishTelegram : d.publishTelegram,
@@ -105,15 +132,34 @@ export function sanitizeClipperSettings(raw: unknown): ClipperSettings {
 }
 
 export function summarizeClipperSettings(settings: ClipperSettings): string {
-  const modeLabel = settings.selectionMode === 'ai' ? 'Groq AI' : 'равномерно';
-  const subsLabel = settings.enableSubtitles
-    ? `субтитры ${settings.wordsPerChunk} сл. (${settings.subtitleFontSize}px)`
-    : 'без субтитров';
+  const aiLabel =
+    settings.selectionMode === 'even'
+      ? 'равномерно'
+      : settings.aiProvider === 'gemini'
+        ? 'Gemini AI'
+        : settings.aiProvider === 'groq'
+          ? 'Groq AI'
+          : 'AI (Gemini→Groq)';
+
+  const frameLabel =
+    settings.framingMode === 'blur_bg'
+      ? 'размытый фон'
+      : settings.framingMode === 'face_track'
+        ? 'трекинг лица'
+        : 'кроп 9:16';
+
+  const uniqLabel =
+    settings.uniqualizeMode === 'off'
+      ? 'без уникал.'
+      : settings.uniqualizeMode === 'medium'
+        ? 'уникал. средн.'
+        : 'уникал. лёгк.';
+
   const targets = [
     settings.publishTelegram ? 'TG' : null,
     settings.publishVk ? 'VK' : null,
     settings.publishYoutube ? 'Shorts' : null,
   ].filter(Boolean);
   const pubLabel = targets.length > 0 ? targets.join(' + ') : 'только артефакты';
-  return `До ${settings.maxClips} клипов (${settings.minClipSec}–${settings.maxClipSec} с) · ${modeLabel} · ${subsLabel} · Whisper ${settings.whisperModel} · ${pubLabel}`;
+  return `До ${settings.maxClips} клипов (${settings.minClipSec}–${settings.maxClipSec} с) · ${aiLabel} · ${frameLabel} · ${uniqLabel} · ${pubLabel}`;
 }

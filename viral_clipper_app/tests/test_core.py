@@ -251,16 +251,161 @@ class DownloaderTests(unittest.TestCase):
     def test_base_ydl_opts_enables_js_runtimes_and_remote_components(self) -> None:
         mod = self._import_downloader_module()
         with tempfile.TemporaryDirectory() as tmp:
-            cfg = AppConfig(yt_source_url="https://www.youtube.com/@TheBrainDit")
+            cfg = AppConfig(
+                yt_source_url="https://www.youtube.com/@TheBrainDit",
+                yt_proxy="http://user:pass@proxy.example:8080",
+            )
             dl = mod.VideoDownloader(cfg, StateStore(Path(tmp) / "processed.json"))
             opts = dl._base_ydl_opts(None)
             self.assertEqual(opts["no_warnings"], False)
             self.assertEqual(opts["remote_components"], {"ejs:github"})
+            self.assertEqual(opts["proxy"], "http://user:pass@proxy.example:8080")
             self.assertTrue(any(k in opts["js_runtimes"] for k in ("deno", "node")))
             self.assertTrue(mod._should_retry_without_cookies("Requested format is not available"))
             self.assertTrue(mod._should_retry_without_cookies("No video formats found!"))
             self.assertTrue(mod._should_retry_without_cookies("This content isn't available."))
-            self.assertFalse(mod._should_retry_without_cookies("Sign in to confirm you're not a bot"))
+            self.assertTrue(mod._should_retry_without_cookies("Sign in to confirm you're not a bot"))
+            self.assertTrue(mod._should_retry_without_cookies("The provided YouTube account cookies are no longer valid."))
+            self.assertFalse(mod._should_retry_without_cookies("HTTP Error 404: Not Found"))
+            self.assertEqual(mod.parse_iso8601_duration("PT1H12M5S"), 4325.0)
+            self.assertEqual(mod.parse_iso8601_duration("PT4M30S"), 270.0)
+
+    def test_youtube_api_search_filters_by_duration_and_min_views(self) -> None:
+        mod = self._import_downloader_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = AppConfig(
+                yt_search_query="подкаст",
+                yt_api_key="fake-yt-key",
+                yt_search_sort="views_recent",
+                yt_min_views=50_000,
+                min_video_duration_sec=90.0,
+                max_video_duration_sec=3600.0,
+            )
+            dl = mod.VideoDownloader(cfg, StateStore(Path(tmp) / "processed.json"))
+
+            def _fake_get(url, params=None):
+                if "youtube/v3/search" in url:
+                    return 200, {"items": [{"id": {"videoId": "v1"}}, {"id": {"videoId": "v2"}}, {"id": {"videoId": "v3"}}]}, ""
+                return 200, {
+                    "items": [
+                        {
+                            "id": "v1",
+                            "snippet": {"title": "Short", "liveBroadcastContent": "none"},
+                            "contentDetails": {"duration": "PT45S"},
+                            "statistics": {"viewCount": "200000"},
+                        },
+                        {
+                            "id": "v2",
+                            "snippet": {"title": "Good Low", "liveBroadcastContent": "none"},
+                            "contentDetails": {"duration": "PT15M"},
+                            "statistics": {"viewCount": "70000"},
+                        },
+                        {
+                            "id": "v3",
+                            "snippet": {"title": "Good High", "liveBroadcastContent": "none"},
+                            "contentDetails": {"duration": "PT35M"},
+                            "statistics": {"viewCount": "300000"},
+                        },
+                    ]
+                }, ""
+
+            with patch.object(dl, "_http_get_json", side_effect=_fake_get):
+                entries = dl._search_via_youtube_api("подкаст")
+
+            self.assertEqual([e["id"] for e in entries], ["v3", "v2"])
+
+
+class UpgradeFeaturesTests(unittest.TestCase):
+    def test_parse_groq_verbose_transcription_extracts_words_and_segments(self) -> None:
+        from viral_clipper.transcriber import parse_groq_verbose_transcription
+
+        payload = {
+            "language": "ru",
+            "segments": [{"start": 0.0, "end": 2.5, "text": "Привет мир"}],
+            "words": [
+                {"word": "Привет", "start": 0.1, "end": 0.8},
+                {"word": "мир", "start": 0.9, "end": 2.1},
+            ],
+        }
+        transcript = parse_groq_verbose_transcription(payload)
+        self.assertEqual(transcript.language, "ru")
+        self.assertEqual(len(transcript.words), 2)
+        self.assertEqual(len(transcript.segments), 1)
+        self.assertEqual(len(transcript.segments[0].words), 2)
+
+    def test_split_transcript_chunks_covers_long_video(self) -> None:
+        from viral_clipper.models import SentenceSpan
+        from viral_clipper.viral_picker import split_transcript_chunks
+
+        sentences = [
+            SentenceSpan(float(i * 10), float(i * 10 + 9), f"Предложение номер {i} с текстом для проверки.")
+            for i in range(60)
+        ]
+        chunks = split_transcript_chunks(sentences, max_chars=450, max_chunks=4)
+        self.assertEqual(len(chunks), 4)
+        self.assertIn("Предложение номер 0", chunks[0])
+        self.assertIn("Предложение номер 59", chunks[-1])
+
+    def test_picker_gemini_failure_falls_back_to_even_when_no_groq(self) -> None:
+        from viral_clipper import viral_picker
+
+        cfg = AppConfig(
+            yt_source_url="https://example.com",
+            ai_provider="gemini",
+            gemini_api_key="bad-key",
+            groq_api_key="",
+        )
+        picker = viral_picker.ViralClipPicker(cfg)
+        words = [
+            WordTiming("Один", 0.0, 10.0),
+            WordTiming("два.", 10.0, 35.0),
+            WordTiming("Три", 36.0, 55.0),
+            WordTiming("четыре.", 55.0, 75.0),
+        ]
+        transcript = Transcript("ru", [TranscriptSegment(0.0, 75.0, "text", words)], words)
+        with patch.object(picker, "_post_gemini_json", side_effect=RuntimeError("boom")):
+            clips = picker.pick_clips(transcript, "Demo", 90.0)
+        self.assertGreaterEqual(len(clips), 1)
+
+    def test_build_ffmpeg_render_args_supports_blur_bg_face_track_and_uniqualize(self) -> None:
+        from viral_clipper.clipper import build_ffmpeg_render_args
+
+        blur_args = build_ffmpeg_render_args(
+            source_video=Path("in.mp4"),
+            output_path=Path("out.mp4"),
+            start_sec=10.0,
+            duration_sec=40.0,
+            ass_path=None,
+            framing_mode="blur_bg",
+            crop_position="center",
+            uniqualize_mode="medium",
+            video_preset="fast",
+            video_crf=21,
+        )
+        self.assertIn("-filter_complex", blur_args)
+        fc = blur_args[blur_args.index("-filter_complex") + 1]
+        self.assertIn("boxblur=24:2", fc)
+        self.assertIn("setpts=PTS/1.0400", fc)
+        af = blur_args[blur_args.index("-af") + 1]
+        self.assertIn("asetrate=44100*1.02", af)
+        self.assertIn("-map_metadata", blur_args)
+
+        face_args = build_ffmpeg_render_args(
+            source_video=Path("in.mp4"),
+            output_path=Path("out.mp4"),
+            start_sec=0.0,
+            duration_sec=35.0,
+            ass_path=None,
+            framing_mode="face_track",
+            crop_position="center",
+            uniqualize_mode="light",
+            video_preset="medium",
+            video_crf=21,
+            face_x_ratio=0.72,
+        )
+        vf = face_args[face_args.index("-vf") + 1]
+        self.assertIn("clip(iw*0.720-ow/2\\,0\\,iw-ow)", vf)
+        self.assertIn("setpts=PTS/1.0200", vf)
 
 
 if __name__ == "__main__":

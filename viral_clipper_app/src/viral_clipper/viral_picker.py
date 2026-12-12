@@ -1,11 +1,13 @@
-"""Выбор виральных фрагментов через Groq API, выравнивание границ предложений и fallback."""
+"""Выбор виральных фрагментов через Gemini API / Groq API (с полным обзором видео), выравнивание границ и fallback."""
 
 from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 from typing import Any
+from urllib.request import Request, urlopen
 
 from .config import AppConfig
 from .models import ClipSpec, SentenceSpan, Transcript
@@ -14,18 +16,12 @@ from .retry import retry_with_backoff
 logger = logging.getLogger(__name__)
 
 SENTENCE_END_RE = re.compile(r"[.!?…]+[\"»”\)\]]*$")
-MAX_PROMPT_CHARS = 28_000
+GROQ_CHUNK_CHARS = 22_000
+GEMINI_MAX_CHARS = 450_000
 
 
 def build_sentences(transcript: Transcript) -> list[SentenceSpan]:
-    """Восстанавливает границы предложений (в float-секундах) из word-level таймингов.
-
-    Args:
-        transcript: Результат транскрибации.
-
-    Returns:
-        Список `SentenceSpan` с точным началом и концом каждого предложения.
-    """
+    """Восстанавливает границы предложений (в float-секундах) из word-level таймингов."""
     if not transcript.words:
         return [
             SentenceSpan(start=s.start, end=s.end, text=s.text)
@@ -82,7 +78,7 @@ def align_range_to_sentences(
     max_sec: float = 59.0,
     fallback_sec: float = 45.0,
 ) -> tuple[float, float]:
-    """Привязывает границы фрагмента к ближайшим предложениям в пределах 30–59 секунд."""
+    """Привязывает границы фрагмента к ближайшим предложениям в пределах заданной длительности."""
     if not sentences:
         start = max(0.0, min(raw_start, max(0.0, video_duration - min_sec)))
         end = min(video_duration, max(start + min_sec, min(raw_end, start + max_sec)))
@@ -130,11 +126,206 @@ def _has_heavy_overlap(start: float, end: float, accepted: list[ClipSpec]) -> bo
     return False
 
 
+def split_transcript_chunks(
+    sentences: list[SentenceSpan],
+    *,
+    max_chars: int = GROQ_CHUNK_CHARS,
+    max_chunks: int = 4,
+) -> list[str]:
+    """Разбивает длинный транскрипт на равномерно покрывающие всё видео части."""
+    if not sentences:
+        return []
+
+    formatted_lines = [f"[{s.start:.2f} - {s.end:.2f}] {s.text}" for s in sentences]
+    total_chars = sum(len(line) + 1 for line in formatted_lines)
+    if total_chars <= max_chars:
+        return ["\n".join(formatted_lines)]
+
+    chunks: list[str] = []
+    current_lines: list[str] = []
+    current_len = 0
+    for idx, line in enumerate(formatted_lines):
+        if current_lines and current_len + len(line) + 1 > max_chars:
+            chunks.append("\n".join(current_lines))
+            overlap = formatted_lines[max(0, idx - 2) : idx]
+            current_lines = [*overlap, line]
+            current_len = sum(len(item) + 1 for item in current_lines)
+        else:
+            current_lines.append(line)
+            current_len += len(line) + 1
+    if current_lines:
+        chunks.append("\n".join(current_lines))
+
+    if len(chunks) <= max_chunks:
+        return chunks
+
+    # Выбираем равномерно распределённые части от начала до конца ролика
+    step = (len(chunks) - 1) / max(1, max_chunks - 1)
+    selected_indices = sorted({round(i * step) for i in range(max_chunks)})
+    return [chunks[i] for i in selected_indices]
+
+
 class ViralClipPicker:
-    """Отбирает 3–5 лучших фрагментов с помощью Groq API или детерминированного fallback."""
+    """Отбирает лучшие виральные фрагменты через Gemini API или Groq API с fallback."""
 
     def __init__(self, config: AppConfig) -> None:
         self.config = config
+
+    def _build_prompts(
+        self,
+        transcript_text: str,
+        video_title: str,
+        video_duration: float,
+        target_clips: int,
+    ) -> tuple[str, str]:
+        min_sec = int(round(self.config.min_clip_sec))
+        max_sec = int(round(self.config.max_clip_sec))
+        hint_line = (
+            f"\nДополнительное требование редакции: {self.config.custom_prompt_hint}"
+            if self.config.custom_prompt_hint
+            else ""
+        )
+
+        system_prompt = (
+            "Ты — топ-редактор виральных коротких видео (TikTok, Reels, YouTube Shorts). "
+            f"Найди до {target_clips} самых сильных фрагментов строго от {min_sec} до {max_sec} секунд.\n"
+            "Правила отбора:\n"
+            "1. Начинай с мощного 3-секундного хука (острый вопрос, конфликт, шок-тезис, панчлайн — без воды в начале).\n"
+            "2. Фрагмент должен быть смыслово завершённым, с ясной кульминацией.\n"
+            "3. Оцени каждый фрагмент по шкале score (1..10) по потенциалу досмотра и репостов."
+            f"{hint_line}\n"
+            "Отвечай ТОЛЬКО строгим JSON-объектом:\n"
+            '{"clips": [{"start": 12.5, "end": 54.0, "score": 9, "title": "...", "description": "...", "hashtags": ["#...", "#..."]}]}\n'
+            "Тайминги start и end должны быть числами float в секундах и совпадать с границами предложений."
+        )
+        user_prompt = (
+            f"Название видео: {video_title}\n"
+            f"Общая длительность: {video_duration:.2f} сек\n"
+            f"Выбери до {target_clips} лучших фрагментов ({min_sec}–{max_sec} сек каждый).\n\n"
+            f"ТРАНСКРИПТ:\n{transcript_text}"
+        )
+        return system_prompt, user_prompt
+
+    @staticmethod
+    def _post_gemini_json(url: str, api_key: str, body: dict[str, Any]) -> dict[str, Any]:
+        headers = {
+            "Content-Type": "application/json",
+            "x-goog-api-key": api_key,
+        }
+        try:
+            import requests
+
+            resp = requests.post(url, headers=headers, json=body, timeout=60)
+            if not resp.ok:
+                raise RuntimeError(f"Gemini API HTTP {resp.status_code}: {resp.text[:220]}")
+            return resp.json()
+        except ImportError:
+            req = Request(url, data=json.dumps(body).encode("utf-8"), headers=headers, method="POST")
+            with urlopen(req, timeout=60) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+
+    def _pick_via_gemini(
+        self,
+        sentences: list[SentenceSpan],
+        video_title: str,
+        video_duration: float,
+        max_clips: int,
+    ) -> list[ClipSpec]:
+        full_text = self._format_transcript(sentences, max_chars=GEMINI_MAX_CHARS)
+        system_prompt, user_prompt = self._build_prompts(full_text, video_title, video_duration, max_clips)
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.config.gemini_model}:generateContent"
+
+        def _call() -> str:
+            data = self._post_gemini_json(
+                url,
+                self.config.gemini_api_key,
+                {
+                    "systemInstruction": {"parts": [{"text": system_prompt}]},
+                    "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+                    "generationConfig": {"responseMimeType": "application/json"},
+                },
+            )
+            candidates = data.get("candidates") or []
+            if not candidates:
+                raise RuntimeError(f"Gemini вернул пустой ответ: {data}")
+            parts = candidates[0].get("content", {}).get("parts") or []
+            text = "".join(str(p.get("text") or "") for p in parts if isinstance(p, dict))
+            if not text.strip():
+                raise RuntimeError("Gemini вернул пустой текст ответа.")
+            return text
+
+        raw_content = retry_with_backoff(
+            _call,
+            operation_name=f"Gemini {self.config.gemini_model}",
+            max_attempts=2,
+            base_delay_sec=2.0,
+        )
+        clips = self.parse_llm_response(raw_content, sentences, video_duration, max_clips)
+        logger.info("Gemini (%s) выбрал %d виральных клипов.", self.config.gemini_model, len(clips))
+        return clips
+
+    def _pick_via_groq(
+        self,
+        sentences: list[SentenceSpan],
+        video_title: str,
+        video_duration: float,
+        max_clips: int,
+    ) -> list[ClipSpec]:
+        from groq import Groq
+
+        client = Groq(api_key=self.config.groq_api_key)
+        chunks = split_transcript_chunks(sentences, max_chars=GROQ_CHUNK_CHARS, max_chunks=4)
+        per_chunk_target = max_clips if len(chunks) == 1 else max(2, math.ceil(max_clips / len(chunks)) + 1)
+
+        scored_pool: list[tuple[float, ClipSpec]] = []
+        for idx, chunk_text in enumerate(chunks, start=1):
+            system_prompt, user_prompt = self._build_prompts(
+                chunk_text,
+                video_title,
+                video_duration,
+                per_chunk_target,
+            )
+            try:
+                response = retry_with_backoff(
+                    lambda sp=system_prompt, up=user_prompt: client.chat.completions.create(
+                        model=self.config.groq_model,
+                        temperature=0.3,
+                        response_format={"type": "json_object"},
+                        messages=[
+                            {"role": "system", "content": sp},
+                            {"role": "user", "content": up},
+                        ],
+                    ),
+                    operation_name=f"Groq chunk {idx}/{len(chunks)}",
+                    max_attempts=2,
+                    base_delay_sec=2.0,
+                )
+                raw_content = response.choices[0].message.content or ""
+                chunk_scored = self._parse_llm_response_with_scores(
+                    raw_content,
+                    sentences,
+                    video_duration,
+                    per_chunk_target,
+                )
+                scored_pool.extend(chunk_scored)
+            except Exception as exc:
+                logger.warning("Ошибка Groq на части %d/%d: %s", idx, len(chunks), exc)
+
+        if not scored_pool:
+            raise RuntimeError("Groq не вернул ни одного валидного фрагмента.")
+
+        scored_pool.sort(key=lambda pair: (-pair[0], pair[1].start))
+        selected: list[ClipSpec] = []
+        for _, clip in scored_pool:
+            if _has_heavy_overlap(clip.start, clip.end, selected):
+                continue
+            selected.append(clip)
+            if len(selected) >= max_clips:
+                break
+
+        selected.sort(key=lambda c: c.start)
+        logger.info("Groq успешно выбрал %d виральных клипов по %d частям видео.", len(selected), len(chunks))
+        return selected
 
     def pick_clips(
         self,
@@ -142,84 +333,53 @@ class ViralClipPicker:
         video_title: str,
         video_duration: float,
     ) -> list[ClipSpec]:
-        """Возвращает до `config.max_clips` (не более 10) выровненных клипов.
-
-        При режиме `even`, сбое сети, квоты или невалидном JSON переключается на
-        равномерную нарезку кусками заданной длины.
-        """
+        """Возвращает до `config.max_clips` (не более 10) выровненных клипов."""
         max_clips = max(1, min(self.config.max_clips, 10))
         sentences = build_sentences(transcript)
 
-        if self.config.selection_mode == "even" or not self.config.groq_api_key or not sentences:
+        if self.config.selection_mode == "even" or not sentences:
             return self._fallback_even_clips(sentences, video_title, video_duration, max_clips)
 
-        min_sec = int(round(self.config.min_clip_sec))
-        max_sec = int(round(self.config.max_clip_sec))
-        hint_line = f"\nДополнительное требование редакции: {self.config.custom_prompt_hint}" if self.config.custom_prompt_hint else ""
+        provider = self.config.ai_provider
+        try_gemini = provider in {"auto", "gemini"} and bool(self.config.gemini_api_key)
+        try_groq = provider in {"auto", "groq", "gemini"} and bool(self.config.groq_api_key)
 
-        transcript_text = self._format_transcript(sentences)
-        system_prompt = (
-            "Ты — редактор виральных коротких видео (TikTok, Reels, Shorts). "
-            f"Найди в транскрипте до {max_clips} самых цепляющих фрагментов длительностью строго от {min_sec} до {max_sec} секунд: "
-            "провокационные вопросы, яркие эмоции, конфликты, сильные тезисы. "
-            f"{hint_line}\n"
-            "Отвечай ТОЛЬКО строгим JSON-объектом:\n"
-            '{"clips": [{"start": 12.5, "end": 54.0, "title": "...", "description": "...", "hashtags": ["#...", "#..."]}]}\n'
-            "Тайминги start и end должны быть числами float в секундах и совпадать с границами предложений."
-        )
-        user_prompt = (
-            f"Название видео: {video_title}\n"
-            f"Длительность: {video_duration:.2f} сек\n"
-            f"Выбери до {max_clips} фрагментов ({min_sec}–{max_sec} сек каждый).\n\n"
-            f"ТРАНСКРИПТ:\n{transcript_text}"
-        )
+        if provider == "groq":
+            try_gemini = False
 
-        try:
-            from groq import Groq
+        if try_gemini:
+            try:
+                return self._pick_via_gemini(sentences, video_title, video_duration, max_clips)
+            except Exception as exc:
+                logger.error("Сбой Gemini API (%s). Пробуем резервный Groq API.", exc)
 
-            client = Groq(api_key=self.config.groq_api_key)
-            response = retry_with_backoff(
-                lambda: client.chat.completions.create(
-                    model=self.config.groq_model,
-                    temperature=0.3,
-                    response_format={"type": "json_object"},
-                    messages=[
-                        {"role": "system", "content": system_prompt},
-                        {"role": "user", "content": user_prompt},
-                    ],
-                ),
-                operation_name="Groq chat.completions",
-                max_attempts=3,
-                base_delay_sec=2.0,
-            )
-            raw_content = response.choices[0].message.content or ""
-            clips = self.parse_llm_response(raw_content, sentences, video_duration, max_clips)
-            logger.info("Groq успешно выбрал %d виральных клипов.", len(clips))
-            return clips
-        except Exception as exc:
-            logger.error("Сбой Groq API или JSON-парсинга (%s). Переключение на fallback.", exc)
-            return self._fallback_even_clips(sentences, video_title, video_duration, max_clips)
+        if try_groq:
+            try:
+                return self._pick_via_groq(sentences, video_title, video_duration, max_clips)
+            except Exception as exc:
+                logger.error("Сбой Groq API или JSON-парсинга (%s). Переключение на fallback.", exc)
+
+        return self._fallback_even_clips(sentences, video_title, video_duration, max_clips)
 
     @staticmethod
-    def _format_transcript(sentences: list[SentenceSpan]) -> str:
+    def _format_transcript(sentences: list[SentenceSpan], *, max_chars: int = GROQ_CHUNK_CHARS) -> str:
         lines: list[str] = []
         total_len = 0
         for s in sentences:
             line = f"[{s.start:.2f} - {s.end:.2f}] {s.text}"
-            if total_len + len(line) + 1 > MAX_PROMPT_CHARS:
+            if total_len + len(line) + 1 > max_chars:
                 break
             lines.append(line)
             total_len += len(line) + 1
         return "\n".join(lines)
 
-    def parse_llm_response(
+    def _parse_llm_response_with_scores(
         self,
         raw_content: str,
         sentences: list[SentenceSpan],
         video_duration: float,
         max_clips: int,
-    ) -> list[ClipSpec]:
-        """Валидирует JSON-ответ LLM и выравнивает тайминги по предложениям."""
+    ) -> list[tuple[float, ClipSpec]]:
         cleaned = raw_content.strip()
         if cleaned.startswith("```"):
             cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.DOTALL)
@@ -236,7 +396,8 @@ class ViralClipPicker:
             raise ValueError("Список клипов в JSON пуст.")
 
         max_allowed = max(60.0, self.config.max_clip_sec + 1.0)
-        validated: list[ClipSpec] = []
+        validated: list[tuple[float, ClipSpec]] = []
+        accepted_specs: list[ClipSpec] = []
         for item in items:
             if not isinstance(item, dict):
                 continue
@@ -257,9 +418,10 @@ class ViralClipPicker:
             duration = end_sec - start_sec
             if duration < self.config.min_clip_sec or duration > max_allowed:
                 continue
-            if _has_heavy_overlap(start_sec, end_sec, validated):
+            if _has_heavy_overlap(start_sec, end_sec, accepted_specs):
                 continue
 
+            score = float(item.get("score") or 5.0)
             title = str(item.get("title") or "Виральный момент").strip()[:95]
             description = str(item.get("description") or title).strip()[:500]
             raw_tags = item.get("hashtags") or ["#shorts"]
@@ -267,21 +429,39 @@ class ViralClipPicker:
                 raw_tags = raw_tags.split()
             hashtags = [t if str(t).startswith("#") else f"#{t}" for t in raw_tags if str(t).strip()]
 
-            validated.append(
-                ClipSpec(
-                    start=start_sec,
-                    end=end_sec,
-                    title=title,
-                    description=description,
-                    hashtags=hashtags[:8],
-                )
+            spec = ClipSpec(
+                start=start_sec,
+                end=end_sec,
+                title=title,
+                description=description,
+                hashtags=hashtags[:8],
             )
+            accepted_specs.append(spec)
+            validated.append((score, spec))
             if len(validated) >= max_clips:
                 break
 
         if not validated:
             raise ValueError("Ни один из фрагментов не прошёл проверку заданной длительности клипа.")
         return validated
+
+    def parse_llm_response(
+        self,
+        raw_content: str,
+        sentences: list[SentenceSpan],
+        video_duration: float,
+        max_clips: int,
+    ) -> list[ClipSpec]:
+        """Валидирует JSON-ответ LLM и выравнивает тайминги по предложениям."""
+        return [
+            spec
+            for _, spec in self._parse_llm_response_with_scores(
+                raw_content,
+                sentences,
+                video_duration,
+                max_clips,
+            )
+        ]
 
     def _fallback_even_clips(
         self,

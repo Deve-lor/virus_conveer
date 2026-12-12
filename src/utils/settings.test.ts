@@ -18,7 +18,14 @@ test('sanitizeClipperSettings clamps out-of-range bounds and preserves valid inv
     wordsPerChunk: 0,
     subtitleFontSize: 200,
     subtitleHighlightColor: 'invalid-color',
+    framingMode: 'face_track',
     cropPosition: 'top',
+    uniqualizeMode: 'medium',
+    aiProvider: 'gemini',
+    transcriptionBackend: 'groq',
+    ytSearchSort: 'views_recent',
+    ytSearchDays: 999,
+    ytMinViews: -50,
     enableSubtitles: false,
     publishYoutube: false,
   });
@@ -32,7 +39,14 @@ test('sanitizeClipperSettings clamps out-of-range bounds and preserves valid inv
   assert.equal(sanitized.wordsPerChunk, 1);
   assert.equal(sanitized.subtitleFontSize, 96);
   assert.equal(sanitized.subtitleHighlightColor, DEFAULT_CLIPPER_SETTINGS.subtitleHighlightColor);
+  assert.equal(sanitized.framingMode, 'face_track');
   assert.equal(sanitized.cropPosition, 'top');
+  assert.equal(sanitized.uniqualizeMode, 'medium');
+  assert.equal(sanitized.aiProvider, 'gemini');
+  assert.equal(sanitized.transcriptionBackend, 'groq');
+  assert.equal(sanitized.ytSearchSort, 'views_recent');
+  assert.equal(sanitized.ytSearchDays, 365);
+  assert.equal(sanitized.ytMinViews, 0);
   assert.equal(sanitized.enableSubtitles, false);
   assert.equal(sanitized.publishYoutube, false);
 });
@@ -41,12 +55,15 @@ test('summarizeClipperSettings formats concise Russian overview string', () => {
   const summary = summarizeClipperSettings({
     ...DEFAULT_CLIPPER_SETTINGS,
     selectionMode: 'even',
+    framingMode: 'face_track',
+    uniqualizeMode: 'medium',
     enableSubtitles: false,
     publishTelegram: false,
     publishVk: false,
     publishYoutube: false,
   });
   assert.match(summary, /равномерно/);
-  assert.match(summary, /без субтитров/);
+  assert.match(summary, /трекинг лица/);
+  assert.match(summary, /уникал\. средн\./);
   assert.match(summary, /только артефакты/);
 });

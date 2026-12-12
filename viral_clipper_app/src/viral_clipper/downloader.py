@@ -1,11 +1,15 @@
-"""Загрузка новых видео с YouTube и дедупликация по состоянию."""
+"""Загрузка новых видео с YouTube, умный поиск через Data API v3 и дедупликация."""
 
 from __future__ import annotations
 
 import logging
+import re
 import shutil
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
 
 import yt_dlp
 
@@ -15,6 +19,22 @@ from .state import StateStore
 
 logger = logging.getLogger(__name__)
 
+ISO_DURATION_RE = re.compile(
+    r"^P(?:(?P<days>\d+)D)?(?:T(?:(?P<hours>\d+)H)?(?:(?P<minutes>\d+)M)?(?:(?P<seconds>\d+)S)?)?$"
+)
+
+
+def parse_iso8601_duration(value: str) -> float:
+    """Преобразует длительность YouTube ISO-8601 (например, PT1H12M5S) в секунды."""
+    match = ISO_DURATION_RE.match(value.strip())
+    if not match:
+        return 0.0
+    days = int(match.group("days") or 0)
+    hours = int(match.group("hours") or 0)
+    minutes = int(match.group("minutes") or 0)
+    seconds = int(match.group("seconds") or 0)
+    return float(days * 86400 + hours * 3600 + minutes * 60 + seconds)
+
 
 def _should_retry_without_cookies(error_msg: str) -> bool:
     lowered = error_msg.lower()
@@ -22,11 +42,14 @@ def _should_retry_without_cookies(error_msg: str) -> bool:
         "content isn" in lowered
         or "requested format is not available" in lowered
         or "no video formats found" in lowered
+        or "sign in to confirm" in lowered
+        or "not a bot" in lowered
+        or "cookies are no longer valid" in lowered
     )
 
 
 class VideoDownloader:
-    """Скачивает очередное необработанное видео короче 3 часов через yt-dlp."""
+    """Находит лучшие ролики и скачивает очередное необработанное видео через yt-dlp."""
 
     def __init__(self, config: AppConfig, state: StateStore) -> None:
         self.config = config
@@ -83,9 +106,138 @@ class VideoDownloader:
         }
         if cookie_file is not None:
             opts["cookiefile"] = str(cookie_file)
+        if self.config.yt_proxy:
+            opts["proxy"] = self.config.yt_proxy
         if player_clients:
             opts["extractor_args"] = {"youtube": {"player_client": player_clients}}
         return opts
+
+    @staticmethod
+    def _http_get_json(url: str, params: dict[str, Any]) -> tuple[int, dict[str, Any], str]:
+        try:
+            import requests
+
+            resp = requests.get(url, params=params, timeout=20)
+            payload = resp.json() if resp.ok else {}
+            return resp.status_code, payload, resp.text
+        except ImportError:
+            full_url = f"{url}?{urlencode(params)}"
+            req = Request(full_url, method="GET")
+            with urlopen(req, timeout=20) as resp:
+                raw = resp.read().decode("utf-8")
+                import json
+
+                return int(getattr(resp, "status", 200)), json.loads(raw), raw
+
+    def _search_via_youtube_api(self, query: str) -> list[dict[str, Any]]:
+        """Ищет свежие и популярные видео через YouTube Data API v3 без капчи на этапе поиска."""
+        api_key = self.config.yt_api_key.strip()
+        if not api_key:
+            return []
+
+        published_after = (
+            datetime.now(timezone.utc) - timedelta(days=self.config.yt_search_days)
+        ).strftime("%Y-%m-%dT%H:%M:%SZ")
+        order_map = {
+            "views_recent": "viewCount",
+            "date": "date",
+            "relevance": "relevance",
+        }
+        order = order_map.get(self.config.yt_search_sort, "viewCount")
+        max_results = max(5, min(self.config.playlist_scan_limit, 25))
+
+        try:
+            status_code, search_payload, raw_text = self._http_get_json(
+                "https://www.googleapis.com/youtube/v3/search",
+                {
+                    "part": "snippet",
+                    "type": "video",
+                    "q": query,
+                    "maxResults": max_results,
+                    "order": order,
+                    "publishedAfter": published_after,
+                    "key": api_key,
+                },
+            )
+            if status_code >= 400:
+                logger.warning(
+                    "YouTube Data API search вернул %s: %s",
+                    status_code,
+                    raw_text[:160],
+                )
+                return []
+
+            search_items = search_payload.get("items") or []
+            video_ids = [
+                str(item.get("id", {}).get("videoId") or "").strip()
+                for item in search_items
+                if isinstance(item, dict)
+            ]
+            video_ids = [vid for vid in video_ids if vid]
+            if not video_ids:
+                return []
+
+            v_status, details_payload, v_raw = self._http_get_json(
+                "https://www.googleapis.com/youtube/v3/videos",
+                {
+                    "part": "contentDetails,statistics,snippet",
+                    "id": ",".join(video_ids),
+                    "key": api_key,
+                },
+            )
+            if v_status >= 400:
+                logger.warning(
+                    "YouTube Data API videos вернул %s: %s",
+                    v_status,
+                    v_raw[:160],
+                )
+                return []
+
+            scored_entries: list[tuple[int, dict[str, Any]]] = []
+            for item in details_payload.get("items") or []:
+                vid = str(item.get("id") or "").strip()
+                if not vid:
+                    continue
+                snippet = item.get("snippet") or {}
+                if snippet.get("liveBroadcastContent") in {"live", "upcoming"}:
+                    continue
+                content = item.get("contentDetails") or {}
+                duration = parse_iso8601_duration(str(content.get("duration") or ""))
+                if duration < self.config.min_video_duration_sec:
+                    continue
+                if duration > self.config.max_video_duration_sec:
+                    continue
+                stats = item.get("statistics") or {}
+                views = int(stats.get("viewCount") or 0)
+                if views < self.config.yt_min_views:
+                    continue
+
+                scored_entries.append(
+                    (
+                        views,
+                        {
+                            "id": vid,
+                            "url": f"https://www.youtube.com/watch?v={vid}",
+                            "title": str(snippet.get("title") or vid),
+                            "view_count": views,
+                        },
+                    )
+                )
+
+            if self.config.yt_search_sort == "views_recent":
+                scored_entries.sort(key=lambda pair: pair[0], reverse=True)
+
+            logger.info(
+                "YouTube Data API по запросу %r подобрал %d подходящих видео (порог %d просмотров, %d дн.).",
+                query,
+                len(scored_entries),
+                self.config.yt_min_views,
+                self.config.yt_search_days,
+            )
+            return [entry for _, entry in scored_entries]
+        except Exception as exc:
+            logger.warning("Сбой YouTube Data API (%s), используем поиск yt-dlp.", exc)
+            return []
 
     def _fetch_candidate_entries(self, cookie_file: Path | None) -> list[dict[str, Any]]:
         ydl_opts = {
@@ -97,7 +249,34 @@ class VideoDownloader:
         collected: list[dict[str, Any]] = []
         seen_ids: set[str] = set()
 
-        for target in self.config.resolve_source_targets():
+        # 1. Сначала прямые URL каналов/плейлистов
+        ytdlp_targets: list[str] = []
+        for raw in self.config.yt_source_url.split(","):
+            item = raw.strip()
+            if item:
+                ytdlp_targets.append(self.config._normalize_source_url(item))
+
+        # 2. Поисковые запросы: через YouTube Data API v3 (если есть YT_API_KEY) или через yt-dlp
+        for raw in self.config.yt_search_query.split(","):
+            query = raw.strip()
+            if not query:
+                continue
+            if self.config.yt_api_key and not query.startswith("ytsearch"):
+                api_entries = self._search_via_youtube_api(query)
+                if api_entries:
+                    for entry in api_entries:
+                        vid = str(entry["id"])
+                        if vid not in seen_ids:
+                            seen_ids.add(vid)
+                            collected.append(entry)
+                    continue
+            if query.startswith("ytsearch"):
+                ytdlp_targets.append(query)
+            else:
+                prefix = "ytsearchdate" if self.config.yt_search_sort == "date" else "ytsearch"
+                ytdlp_targets.append(f"{prefix}{self.config.playlist_scan_limit}:{query}")
+
+        for target in ytdlp_targets:
             try:
                 with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                     info = ydl.extract_info(target, download=False)
@@ -122,18 +301,7 @@ class VideoDownloader:
         return collected
 
     def download_next(self, download_dir: Path) -> VideoMeta | None:
-        """Находит и скачивает первое подходящее необработанное видео из источников.
-
-        Видео короче `config.min_video_duration_sec` или длиннее
-        `config.max_video_duration_sec` пропускаются, чтобы не тратить ресурсы на Shorts
-        и не превысить лимит минут GitHub Actions.
-
-        Args:
-            download_dir: Директория для сохранения скачанного файла.
-
-        Returns:
-            Объект `VideoMeta` или `None`, если подходящих новых видео нет.
-        """
+        """Находит и скачивает первое подходящее необработанное видео из источников."""
         download_dir.mkdir(parents=True, exist_ok=True)
         cookie_file = self._prepare_cookie_file(download_dir)
         bot_blocked = False
@@ -174,7 +342,7 @@ class VideoDownloader:
                 except yt_dlp.utils.DownloadError as exc:
                     msg = str(exc)
                     if _should_retry_without_cookies(msg):
-                        fallback_clients = ["android_vr", "default"]
+                        fallback_clients = ["android_vr", "tv", "default"]
                         logger.warning(
                             "Повторный запрос метаданных для %s без cookies / через fallback-клиенты (%s)...",
                             video_id,
@@ -225,7 +393,7 @@ class VideoDownloader:
                 if duration > self.config.max_video_duration_sec:
                     handled_or_skipped += 1
                     logger.warning(
-                        "Пропуск видео длиннее 3 часов (%.1f сек): %s (%s)",
+                        "Пропуск видео длиннее допустимого лимита (%.1f сек): %s (%s)",
                         duration,
                         title,
                         video_id,
@@ -272,7 +440,7 @@ class VideoDownloader:
 
                 raise DownloadError(
                     "YouTube заблокировал IP-адрес раннера («Sign in to confirm you're not a bot»). "
-                    "Экспортируйте свежие cookies YouTube в формате Netscape и добавьте их в GitHub Secret YT_COOKIES."
+                    "Обновите секрет YT_COOKIES (scripts/sync_cookies_to_github.py) или задайте YT_PROXY."
                 )
 
             if download_errors and handled_or_skipped == 0:

@@ -1,9 +1,14 @@
 export type DashboardTab = 'actions' | 'local' | 'clips' | 'history' | 'settings';
 
+export type YouTubeSearchSort = 'views_recent' | 'relevance' | 'date';
 export type SelectionMode = 'ai' | 'even';
+export type AiProvider = 'auto' | 'gemini' | 'groq';
 export type SubtitleHighlightColor = 'gold' | 'green' | 'cyan' | 'white';
+export type FramingMode = 'blur_bg' | 'face_track' | 'crop';
 export type CropPosition = 'center' | 'top' | 'bottom';
+export type UniqualizeMode = 'off' | 'light' | 'medium';
 export type VideoPreset = 'ultrafast' | 'fast' | 'medium';
+export type TranscriptionBackend = 'auto' | 'groq' | 'local';
 export type WhisperModelSize = 'tiny' | 'base' | 'small' | 'medium';
 export type WhisperLanguage = 'auto' | 'ru' | 'en';
 export type YouTubePrivacyStatus = 'public' | 'unlisted' | 'private';
@@ -11,11 +16,15 @@ export type YouTubePrivacyStatus = 'public' | 'unlisted' | 'private';
 export interface ClipperSettings {
   ytSourceUrl: string;
   ytSearchQuery: string;
+  ytSearchSort: YouTubeSearchSort;
+  ytSearchDays: number;
+  ytMinViews: number;
   minVideoDurationMin: number;
   maxVideoDurationMin: number;
   playlistScanLimit: number;
   maxVideosPerRun: number;
   selectionMode: SelectionMode;
+  aiProvider: AiProvider;
   customPromptHint: string;
   maxClips: number;
   minClipSec: number;
@@ -25,9 +34,12 @@ export interface ClipperSettings {
   wordsPerChunk: number;
   subtitleFontSize: number;
   subtitleHighlightColor: SubtitleHighlightColor;
+  framingMode: FramingMode;
   cropPosition: CropPosition;
+  uniqualizeMode: UniqualizeMode;
   videoPreset: VideoPreset;
   videoCrf: number;
+  transcriptionBackend: TranscriptionBackend;
   whisperModel: WhisperModelSize;
   whisperLanguage: WhisperLanguage;
   publishTelegram: boolean;

@@ -57,6 +57,11 @@ class AppConfig:
     yt_source_url: str = ""
     yt_search_query: str = ""
     yt_cookies: str = ""
+    yt_proxy: str = ""
+    yt_api_key: str = ""
+    yt_search_sort: str = "views_recent"
+    yt_search_days: int = 14
+    yt_min_views: int = 0
     state_file: Path = Path("processed.json")
     work_dir: Path = Path("tmp_work")
     output_dir: Path = Path("output")
@@ -72,20 +77,26 @@ class AppConfig:
     max_clip_sec: float = 59.0
     fallback_clip_sec: float = 45.0
     selection_mode: str = "ai"
+    ai_provider: str = "auto"
     custom_prompt_hint: str = ""
 
-    # Субтитры, кадрирование 9:16 и рендер
+    # Субтитры, кадрирование 9:16, уникализация и рендер
     enable_subtitles: bool = True
     words_per_chunk: int = 3
     subtitle_font_size: int = 68
     subtitle_highlight_color: str = "gold"
+    framing_mode: str = "blur_bg"
     crop_position: str = "center"
+    uniqualize_mode: str = "light"
     video_preset: str = "medium"
     video_crf: int = 21
 
     # Транскрибация и LLM
+    transcription_backend: str = "auto"
     whisper_model: str = "small"
     whisper_language: str | None = None
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-4-hydrogen"
     groq_api_key: str = ""
     groq_model: str = "llama-3.3-70b-versatile"
 
@@ -199,9 +210,20 @@ class AppConfig:
             min(float(ui_cfg.get("fallbackClipSec") or 45.0), max_clip_sec),
         )
 
+        yt_search_sort = str(ui_cfg.get("ytSearchSort") or "views_recent").strip().lower()
+        if yt_search_sort not in {"views_recent", "relevance", "date"}:
+            yt_search_sort = "views_recent"
+
+        yt_search_days = max(1, min(int(ui_cfg.get("ytSearchDays") or 14), 365))
+        yt_min_views = max(0, min(int(ui_cfg.get("ytMinViews") or 0), 50_000_000))
+
         selection_mode = str(ui_cfg.get("selectionMode") or "ai").strip().lower()
         if selection_mode not in {"ai", "even"}:
             selection_mode = "ai"
+
+        ai_provider = str(ui_cfg.get("aiProvider") or "auto").strip().lower()
+        if ai_provider not in {"auto", "gemini", "groq"}:
+            ai_provider = "auto"
 
         custom_prompt_hint = str(ui_cfg.get("customPromptHint") or "").strip()[:400]
 
@@ -213,15 +235,27 @@ class AppConfig:
         if subtitle_highlight_color not in {"gold", "green", "cyan", "white"}:
             subtitle_highlight_color = "gold"
 
+        framing_mode = str(ui_cfg.get("framingMode") or "blur_bg").strip().lower()
+        if framing_mode not in {"blur_bg", "face_track", "crop"}:
+            framing_mode = "blur_bg"
+
         crop_position = str(ui_cfg.get("cropPosition") or "center").strip().lower()
         if crop_position not in {"center", "top", "bottom"}:
             crop_position = "center"
+
+        uniqualize_mode = str(ui_cfg.get("uniqualizeMode") or "light").strip().lower()
+        if uniqualize_mode not in {"off", "light", "medium"}:
+            uniqualize_mode = "light"
 
         video_preset = str(ui_cfg.get("videoPreset") or "medium").strip().lower()
         if video_preset not in {"ultrafast", "fast", "medium"}:
             video_preset = "medium"
 
         video_crf = max(18, min(int(ui_cfg.get("videoCrf") or 21), 28))
+
+        transcription_backend = str(ui_cfg.get("transcriptionBackend") or "auto").strip().lower()
+        if transcription_backend not in {"auto", "groq", "local"}:
+            transcription_backend = "auto"
 
         default_whisper_model = str(ui_cfg.get("whisperModel") or "small").strip() or "small"
         whisper_model = os.getenv("WHISPER_MODEL", default_whisper_model).strip() or default_whisper_model
@@ -243,6 +277,11 @@ class AppConfig:
             yt_source_url=yt_source_url,
             yt_search_query=yt_search_query,
             yt_cookies=os.getenv("YT_COOKIES", "").strip(),
+            yt_proxy=os.getenv("YT_PROXY", "").strip(),
+            yt_api_key=os.getenv("YT_API_KEY", "").strip(),
+            yt_search_sort=yt_search_sort,
+            yt_search_days=yt_search_days,
+            yt_min_views=yt_min_views,
             state_file=Path(os.getenv("STATE_FILE", "processed.json")),
             work_dir=Path(os.getenv("WORK_DIR", "tmp_work")),
             output_dir=Path(os.getenv("OUTPUT_DIR", "output")),
@@ -256,16 +295,22 @@ class AppConfig:
             max_clip_sec=max_clip_sec,
             fallback_clip_sec=fallback_clip_sec,
             selection_mode=selection_mode,
+            ai_provider=ai_provider,
             custom_prompt_hint=custom_prompt_hint,
             enable_subtitles=enable_subtitles,
             words_per_chunk=words_per_chunk,
             subtitle_font_size=subtitle_font_size,
             subtitle_highlight_color=subtitle_highlight_color,
+            framing_mode=framing_mode,
             crop_position=crop_position,
+            uniqualize_mode=uniqualize_mode,
             video_preset=video_preset,
             video_crf=video_crf,
+            transcription_backend=transcription_backend,
             whisper_model=whisper_model,
             whisper_language=whisper_language,
+            gemini_api_key=os.getenv("GEMINI_API_KEY", "").strip(),
+            gemini_model=os.getenv("GEMINI_MODEL", "gemini-4-hydrogen").strip() or "gemini-4-hydrogen",
             groq_api_key=os.getenv("GROQ_API_KEY", "").strip(),
             groq_model=os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile").strip() or "llama-3.3-70b-versatile",
             tg_token=os.getenv("TG_TOKEN", "").strip(),
