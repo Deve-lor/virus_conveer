@@ -53,7 +53,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip setuptools wheel
           pip install -r requirements.txt
-          pip install --upgrade "yt-dlp[default]"
+          pip install --upgrade "yt-dlp[default]" bgutil-ytdlp-pot-provider
 
       - name: Run unit tests
         env:
@@ -72,6 +72,19 @@ jobs:
             exit 1
           fi
 
+      - name: Start YouTube PO Token provider (bgutil)
+        run: |
+          if command -v docker >/dev/null 2>&1; then
+            docker run --name bgutil-provider -d --init -p 127.0.0.1:4416:4416 brainicism/bgutil-ytdlp-pot-provider:latest || echo "::warning::Не удалось запустить bgutil PO Token контейнер, продолжаем без него."
+            for i in $(seq 1 15); do
+              if curl -sf http://127.0.0.1:4416/ping >/dev/null 2>&1; then
+                echo "bgutil PO Token server ready"
+                break
+              fi
+              sleep 1
+            done
+          fi
+
       - name: Run modular viral clipper pipeline
         env:
           PYTHONPATH: src
@@ -79,6 +92,7 @@ jobs:
           YT_SEARCH_QUERY: ${{ secrets.YT_SEARCH_QUERY }}
           YT_COOKIES: ${{ secrets.YT_COOKIES }}
           YT_PROXY: ${{ secrets.YT_PROXY }}
+          YT_POT_BASE_URL: http://127.0.0.1:4416
           YT_API_KEY: ${{ secrets.YT_API_KEY }}
           CLIPPER_SETTINGS_JSON: ${{ inputs.settings_json }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}

@@ -115,8 +115,13 @@ class VideoDownloader:
             opts["cookiefile"] = str(cookie_file)
         if self.config.yt_proxy:
             opts["proxy"] = self.config.yt_proxy
+        extractor_args: dict[str, Any] = {}
         if player_clients:
-            opts["extractor_args"] = {"youtube": {"player_client": player_clients}}
+            extractor_args["youtube"] = {"player_client": player_clients}
+        if self.config.yt_pot_base_url:
+            extractor_args["youtubepot-bgutilhttp"] = {"base_url": [self.config.yt_pot_base_url]}
+        if extractor_args:
+            opts["extractor_args"] = extractor_args
         return opts
 
     @staticmethod
@@ -293,7 +298,7 @@ class VideoDownloader:
                 if cookie_file is not None and _should_retry_without_cookies(str(exc)):
                     try:
                         no_cookie_opts = {
-                            **self._base_ydl_opts(None, player_clients=["android_vr", "tv", "default"]),
+                            **self._base_ydl_opts(None, player_clients=["mweb", "android_vr", "tv", "default"]),
                             "extract_flat": True,
                             "playlistend": self.config.playlist_scan_limit,
                             "ignoreerrors": True,
@@ -389,7 +394,7 @@ class VideoDownloader:
                     msg = str(exc)
                     initial_bot_blocked = _is_bot_blocked(msg)
                     if _should_retry_without_cookies(msg):
-                        fallback_clients = ["android_vr", "tv", "default"]
+                        fallback_clients = ["mweb", "android_vr", "tv", "default"]
                         logger.warning(
                             "Повторный запрос метаданных для %s без cookies / через fallback-клиенты (%s)...",
                             video_id,

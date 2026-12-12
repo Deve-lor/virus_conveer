@@ -58,6 +58,7 @@ class AppConfig:
     yt_search_query: str = ""
     yt_cookies: str = ""
     yt_proxy: str = ""
+    yt_pot_base_url: str = ""
     yt_api_key: str = ""
     yt_search_sort: str = "views_recent"
     yt_search_days: int = 14
@@ -278,6 +279,7 @@ class AppConfig:
             yt_search_query=yt_search_query,
             yt_cookies=os.getenv("YT_COOKIES", "").strip(),
             yt_proxy=os.getenv("YT_PROXY", "").strip(),
+            yt_pot_base_url=os.getenv("YT_POT_BASE_URL", "").strip(),
             yt_api_key=os.getenv("YT_API_KEY", "").strip(),
             yt_search_sort=yt_search_sort,
             yt_search_days=yt_search_days,

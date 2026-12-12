@@ -254,12 +254,17 @@ class DownloaderTests(unittest.TestCase):
             cfg = AppConfig(
                 yt_source_url="https://www.youtube.com/@TheBrainDit",
                 yt_proxy="http://user:pass@proxy.example:8080",
+                yt_pot_base_url="http://127.0.0.1:4416",
             )
             dl = mod.VideoDownloader(cfg, StateStore(Path(tmp) / "processed.json"))
             opts = dl._base_ydl_opts(None)
             self.assertEqual(opts["no_warnings"], False)
             self.assertEqual(opts["remote_components"], {"ejs:github"})
             self.assertEqual(opts["proxy"], "http://user:pass@proxy.example:8080")
+            self.assertEqual(
+                opts["extractor_args"]["youtubepot-bgutilhttp"]["base_url"],
+                ["http://127.0.0.1:4416"],
+            )
             self.assertTrue(any(k in opts["js_runtimes"] for k in ("deno", "node")))
             self.assertTrue(mod._should_retry_without_cookies("Requested format is not available"))
             self.assertTrue(mod._should_retry_without_cookies("No video formats found!"))
