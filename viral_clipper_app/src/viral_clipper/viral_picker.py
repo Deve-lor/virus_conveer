@@ -12,12 +12,34 @@ from urllib.request import Request, urlopen
 from .config import AppConfig
 from .models import ClipSpec, SentenceSpan, Transcript
 from .retry import retry_with_backoff
+from .sponsor_filter import (
+    detect_transcript_ad_segments,
+    fetch_sponsorblock_segments,
+    filter_sentences_excluding_ads,
+    is_interval_overlapping_ads,
+    merge_intervals,
+    trim_interval_away_from_ads,
+)
 
 logger = logging.getLogger(__name__)
 
 SENTENCE_END_RE = re.compile(r"[.!?…]+[\"»”\)\]]*$")
+CLAUSE_END_RE = re.compile(r"[,;:—–]$")
+DANGLING_START_RE = re.compile(
+    r"^(?:и|а|но|да|или|либо|причём|причем|поэтому|потому что|так что|вот и|"
+    r"тогда|потом|затем|короче|в общем|в итоге|кстати|однако|ведь|значит|"
+    r"он|она|они|оно|его|её|ее|их|этот|эта|эти|это|тот|та|те|то|"
+    r"and|but|so|because|then|that|this|these|those|he|she|they|it|which|who)\b",
+    re.IGNORECASE,
+)
+FILLER_ONLY_RE = re.compile(
+    r"^(?:ну|э+|эм+|а+|мм+|ладно|окей|ок|типа|как бы|короче|вот|да|нет|угу|ага|"
+    r"um+|uh+|like|yeah|okay|ok|well|so)[.,!?…\s]*$",
+    re.IGNORECASE,
+)
 GROQ_CHUNK_CHARS = 22_000
 GEMINI_MAX_CHARS = 450_000
+MAX_CLIP_OVERLAP_RATIO = 0.15
 
 
 def build_sentences(transcript: Transcript) -> list[SentenceSpan]:
@@ -38,7 +60,7 @@ def build_sentences(transcript: Transcript) -> list[SentenceSpan]:
         if sent_start is None:
             sent_start = w.start
 
-        if buf_words and (w.start - prev_end) > 1.5:
+        if buf_words and (w.start - prev_end) > 0.9:
             sentences.append(
                 SentenceSpan(
                     start=float(sent_start),
@@ -53,8 +75,10 @@ def build_sentences(transcript: Transcript) -> list[SentenceSpan]:
         prev_end = w.end
 
         is_end_punct = bool(SENTENCE_END_RE.search(w.word))
+        is_long_clause = len(buf_words) >= 16 and bool(CLAUSE_END_RE.search(w.word))
+        is_run_on = len(buf_words) >= 24
         is_last = idx == len(transcript.words) - 1
-        if is_end_punct or is_last:
+        if is_end_punct or is_long_clause or is_run_on or is_last:
             sentences.append(
                 SentenceSpan(
                     start=float(sent_start),
@@ -68,6 +92,18 @@ def build_sentences(transcript: Transcript) -> list[SentenceSpan]:
     return sentences
 
 
+def starts_mid_thought(text: str) -> bool:
+    """Определяет, начинается ли предложение с оторванного союза/местоимения без контекста."""
+    clean = text.strip().lstrip("«\"'(—–- ").strip()
+    if not clean:
+        return True
+    return bool(DANGLING_START_RE.match(clean))
+
+
+def _is_filler_sentence(text: str) -> bool:
+    return bool(FILLER_ONLY_RE.match(text.strip()))
+
+
 def align_range_to_sentences(
     raw_start: float,
     raw_end: float,
@@ -77,22 +113,57 @@ def align_range_to_sentences(
     min_sec: float = 30.0,
     max_sec: float = 59.0,
     fallback_sec: float = 45.0,
+    backtrack_context: bool = False,
+    blocked_intervals: list[tuple[float, float]] | None = None,
+    pre_pad_sec: float = 0.0,
+    post_pad_sec: float = 0.0,
 ) -> tuple[float, float]:
-    """Привязывает границы фрагмента к ближайшим предложениям в пределах заданной длительности."""
+    """Привязывает границы фрагмента к целым предложениям с опциональным захватом завязки и защитой от обрыва."""
     if not sentences:
         start = max(0.0, min(raw_start, max(0.0, video_duration - min_sec)))
         end = min(video_duration, max(start + min_sec, min(raw_end, start + max_sec)))
         return round(start, 2), round(end, 2)
 
+    blocked = blocked_intervals or []
     start_idx = min(range(len(sentences)), key=lambda i: abs(sentences[i].start - raw_start))
-    start_sec = sentences[start_idx].start
 
+    # Не начинаем клип с пустого слова-паразита ("ну...", "короче...")
+    while start_idx + 1 < len(sentences) and _is_filler_sentence(sentences[start_idx].text):
+        next_gap = sentences[start_idx + 1].start - sentences[start_idx].end
+        if next_gap > 2.0:
+            break
+        start_idx += 1
+
+    start_sec = sentences[start_idx].start
     end_idx = min(range(start_idx, len(sentences)), key=lambda i: abs(sentences[i].end - raw_end))
     end_sec = sentences[end_idx].end
+
+    # Если фраза начинается с местоимения/союза ("И вот он...", "Поэтому..."), захватываем 1–2 предложения завязки
+    if backtrack_context:
+        backtracks = 0
+        while (
+            backtracks < 2
+            and start_idx > 0
+            and starts_mid_thought(sentences[start_idx].text)
+        ):
+            prev_sent = sentences[start_idx - 1]
+            gap = sentences[start_idx].start - prev_sent.end
+            candidate_start = prev_sent.start
+            if (
+                gap > 2.5
+                or (end_sec - candidate_start) > max_sec
+                or is_interval_overlapping_ads(candidate_start, prev_sent.end, blocked, min_overlap_sec=0.4)
+            ):
+                break
+            start_idx -= 1
+            start_sec = candidate_start
+            backtracks += 1
 
     while (end_sec - start_sec) < min_sec and end_idx + 1 < len(sentences):
         candidate_end = sentences[end_idx + 1].end
         if (candidate_end - start_sec) > max_sec:
+            break
+        if is_interval_overlapping_ads(end_sec, candidate_end, blocked, min_overlap_sec=0.4):
             break
         end_idx += 1
         end_sec = candidate_end
@@ -100,6 +171,8 @@ def align_range_to_sentences(
     while (end_sec - start_sec) < min_sec and start_idx > 0:
         candidate_start = sentences[start_idx - 1].start
         if (end_sec - candidate_start) > max_sec:
+            break
+        if is_interval_overlapping_ads(candidate_start, sentences[start_idx - 1].end, blocked, min_overlap_sec=0.4):
             break
         start_idx -= 1
         start_sec = candidate_start
@@ -114,14 +187,36 @@ def align_range_to_sentences(
     if (end_sec - start_sec) < min_sec and video_duration >= min_sec:
         end_sec = min(video_duration, start_sec + fallback_sec)
 
+    # Мягкий запас до первой согласной и после последнего слова, чтобы монтаж не «рубил» речь
+    if pre_pad_sec > 0.0:
+        prev_limit = sentences[start_idx - 1].end if start_idx > 0 else 0.0
+        for b_start, b_end in blocked:
+            if b_end <= start_sec:
+                prev_limit = max(prev_limit, b_end)
+        start_sec = max(0.0, prev_limit, start_sec - pre_pad_sec)
+
+    if post_pad_sec > 0.0:
+        next_limit = sentences[end_idx + 1].start if end_idx + 1 < len(sentences) else video_duration
+        for b_start, b_end in blocked:
+            if b_start >= end_sec:
+                next_limit = min(next_limit, b_start)
+        end_sec = min(video_duration, next_limit, end_sec + post_pad_sec)
+
     return round(max(0.0, start_sec), 2), round(min(video_duration, end_sec), 2)
 
 
-def _has_heavy_overlap(start: float, end: float, accepted: list[ClipSpec]) -> bool:
+def _has_heavy_overlap(
+    start: float,
+    end: float,
+    accepted: list[ClipSpec],
+    *,
+    max_ratio: float = MAX_CLIP_OVERLAP_RATIO,
+) -> bool:
     duration = max(1e-3, end - start)
     for item in accepted:
+        other_duration = max(1e-3, item.end - item.start)
         overlap = max(0.0, min(end, item.end) - max(start, item.start))
-        if overlap / duration > 0.45:
+        if overlap / min(duration, other_duration) > max_ratio:
             return True
     return False
 
@@ -187,21 +282,32 @@ class ViralClipPicker:
         )
 
         system_prompt = (
-            "Ты — топ-редактор виральных коротких видео (TikTok, Reels, YouTube Shorts). "
-            f"Найди до {target_clips} самых сильных фрагментов строго от {min_sec} до {max_sec} секунд.\n"
-            "Правила отбора:\n"
-            "1. Начинай с мощного 3-секундного хука (острый вопрос, конфликт, шок-тезис, панчлайн — без воды в начале).\n"
-            "2. Фрагмент должен быть смыслово завершённым, с ясной кульминацией.\n"
-            "3. Оцени каждый фрагмент по шкале score (1..10) по потенциалу досмотра и репостов."
+            "Ты — ведущий монтажёр и продюсер топовых каналов нарезок (YouTube Shorts, TikTok, Reels). "
+            f"Выбери до {target_clips} законченных мини-историй строго от {min_sec} до {max_sec} секунд.\n"
+            "Правила топовых нарезчиков:\n"
+            "1. ЦЕЛЬНАЯ НИТЬ ПОВЕСТВОВАНИЯ: каждый клип — самодостаточная история с тремя актами: "
+            "Завязка/Хук → Развитие/Конфликт → Развязка/Панчлайн. Зритель, не видевший исходное видео, "
+            "должен с первой секунды понять, о чём речь.\n"
+            "2. НАЧИНАЙ СТРОГО С НАЧАЛА МЫСЛИ: категорически запрещено резать с середины фразы, "
+            "начинать с обрывка, непонятного местоимения («он», «это», «поэтому», «и вот») без контекста "
+            "или со скучных приветствий («Всем привет, сегодня мы…»).\n"
+            "3. ЧИСТЫЙ ФИНАЛ: заканчивай строго после завершённого предложения, шутки, вывода или кульминации — "
+            "не обрывай спикера на полуслове.\n"
+            "4. НИКАКОЙ РЕКЛАМЫ И ВОДЫ: полностью игнорируй спонсорские интеграции, промокоды, "
+            "VPN/букмекеров, «ссылка в описании», призывы подписаться/поставить лайк, интро, аутро и молчаливые переходы.\n"
+            "5. БЕЗ ПОВТОРОВ: клипы не должны пересекаться по смыслу и таймкодам.\n"
+            "6. ХУК-ЗАГОЛОВОК (поле hook): придумай короткую цепляющую плашку (2–5 слов, без кавычек и хештегов), "
+            "которая появится сверху на первые 3 секунды и удержит взгляд (например: «ОН СЛОМАЛ СЕРВЕР», «КАК ОН ВЫЖИЛ?!»).\n"
+            "7. Оцени каждый клип по score (1..10): цельность сюжета + сила хука + эмоция/панчлайн."
             f"{hint_line}\n"
             "Отвечай ТОЛЬКО строгим JSON-объектом:\n"
-            '{"clips": [{"start": 12.5, "end": 54.0, "score": 9, "title": "...", "description": "...", "hashtags": ["#...", "#..."]}]}\n'
-            "Тайминги start и end должны быть числами float в секундах и совпадать с границами предложений."
+            '{"clips": [{"start": 12.5, "end": 54.0, "score": 9, "hook": "ОН НЕ ОЖИДАЛ ТАКОГО", "title": "...", "description": "...", "hashtags": ["#...", "#..."]}]}\n'
+            "Тайминги start и end должны быть числами float в секундах и ТОЧНО совпадать с границами строк транскрипта."
         )
         user_prompt = (
             f"Название видео: {video_title}\n"
             f"Общая длительность: {video_duration:.2f} сек\n"
-            f"Выбери до {target_clips} лучших фрагментов ({min_sec}–{max_sec} сек каждый).\n\n"
+            f"Выбери до {target_clips} самых цельных и виральных фрагментов ({min_sec}–{max_sec} сек каждый).\n\n"
             f"ТРАНСКРИПТ:\n{transcript_text}"
         )
         return system_prompt, user_prompt
@@ -230,6 +336,8 @@ class ViralClipPicker:
         video_title: str,
         video_duration: float,
         max_clips: int,
+        *,
+        blocked_intervals: list[tuple[float, float]] | None = None,
     ) -> list[ClipSpec]:
         full_text = self._format_transcript(sentences, max_chars=GEMINI_MAX_CHARS)
         system_prompt, user_prompt = self._build_prompts(full_text, video_title, video_duration, max_clips)
@@ -260,7 +368,13 @@ class ViralClipPicker:
             max_attempts=2,
             base_delay_sec=2.0,
         )
-        clips = self.parse_llm_response(raw_content, sentences, video_duration, max_clips)
+        clips = self.parse_llm_response(
+            raw_content,
+            sentences,
+            video_duration,
+            max_clips,
+            blocked_intervals=blocked_intervals,
+        )
         logger.info("Gemini (%s) выбрал %d виральных клипов.", self.config.gemini_model, len(clips))
         return clips
 
@@ -270,6 +384,8 @@ class ViralClipPicker:
         video_title: str,
         video_duration: float,
         max_clips: int,
+        *,
+        blocked_intervals: list[tuple[float, float]] | None = None,
     ) -> list[ClipSpec]:
         from groq import Groq
 
@@ -306,6 +422,7 @@ class ViralClipPicker:
                     sentences,
                     video_duration,
                     per_chunk_target,
+                    blocked_intervals=blocked_intervals,
                 )
                 scored_pool.extend(chunk_scored)
             except Exception as exc:
@@ -327,18 +444,48 @@ class ViralClipPicker:
         logger.info("Groq успешно выбрал %d виральных клипов по %d частям видео.", len(selected), len(chunks))
         return selected
 
+    def _collect_blocked_intervals(
+        self,
+        sentences: list[SentenceSpan],
+        video_id: str | None,
+    ) -> list[tuple[float, float]]:
+        if not self.config.skip_sponsors:
+            return []
+        intervals: list[tuple[float, float]] = []
+        if video_id:
+            intervals.extend(fetch_sponsorblock_segments(video_id))
+        text_ads = detect_transcript_ad_segments(sentences)
+        if text_ads:
+            logger.info("Детектор рекламы: обнаружено %d рекламных/CTA интервалов по тексту.", len(text_ads))
+            intervals.extend(text_ads)
+        return merge_intervals(intervals, gap_sec=1.5)
+
     def pick_clips(
         self,
         transcript: Transcript,
         video_title: str,
         video_duration: float,
+        *,
+        video_id: str | None = None,
     ) -> list[ClipSpec]:
-        """Возвращает до `config.max_clips` (не более 10) выровненных клипов."""
+        """Возвращает до `config.max_clips` (не более 10) выровненных клипов без рекламы."""
         max_clips = max(1, min(self.config.max_clips, 10))
-        sentences = build_sentences(transcript)
+        all_sentences = build_sentences(transcript)
+        blocked_intervals = self._collect_blocked_intervals(all_sentences, video_id)
+        sentences = filter_sentences_excluding_ads(all_sentences, blocked_intervals)
+        if blocked_intervals and not sentences:
+            logger.warning("Все предложения попали под фильтр рекламы; возвращаем исходный транскрипт.")
+            sentences = all_sentences
+            blocked_intervals = []
 
         if self.config.selection_mode == "even" or not sentences:
-            return self._fallback_even_clips(sentences, video_title, video_duration, max_clips)
+            return self._fallback_even_clips(
+                sentences,
+                video_title,
+                video_duration,
+                max_clips,
+                blocked_intervals=blocked_intervals,
+            )
 
         provider = self.config.ai_provider
         try_gemini = provider in {"auto", "gemini"} and bool(self.config.gemini_api_key)
@@ -349,17 +496,35 @@ class ViralClipPicker:
 
         if try_gemini:
             try:
-                return self._pick_via_gemini(sentences, video_title, video_duration, max_clips)
+                return self._pick_via_gemini(
+                    sentences,
+                    video_title,
+                    video_duration,
+                    max_clips,
+                    blocked_intervals=blocked_intervals,
+                )
             except Exception as exc:
                 logger.error("Сбой Gemini API (%s). Пробуем резервный Groq API.", exc)
 
         if try_groq:
             try:
-                return self._pick_via_groq(sentences, video_title, video_duration, max_clips)
+                return self._pick_via_groq(
+                    sentences,
+                    video_title,
+                    video_duration,
+                    max_clips,
+                    blocked_intervals=blocked_intervals,
+                )
             except Exception as exc:
                 logger.error("Сбой Groq API или JSON-парсинга (%s). Переключение на fallback.", exc)
 
-        return self._fallback_even_clips(sentences, video_title, video_duration, max_clips)
+        return self._fallback_even_clips(
+            sentences,
+            video_title,
+            video_duration,
+            max_clips,
+            blocked_intervals=blocked_intervals,
+        )
 
     @staticmethod
     def _format_transcript(sentences: list[SentenceSpan], *, max_chars: int = GROQ_CHUNK_CHARS) -> str:
@@ -379,6 +544,8 @@ class ViralClipPicker:
         sentences: list[SentenceSpan],
         video_duration: float,
         max_clips: int,
+        *,
+        blocked_intervals: list[tuple[float, float]] | None = None,
     ) -> list[tuple[float, ClipSpec]]:
         cleaned = raw_content.strip()
         if cleaned.startswith("```"):
@@ -395,7 +562,8 @@ class ViralClipPicker:
         if not isinstance(items, list) or not items:
             raise ValueError("Список клипов в JSON пуст.")
 
-        max_allowed = max(60.0, self.config.max_clip_sec + 1.0)
+        blocked = blocked_intervals or []
+        max_allowed = max(60.0, self.config.max_clip_sec + 1.5)
         validated: list[tuple[float, ClipSpec]] = []
         accepted_specs: list[ClipSpec] = []
         for item in items:
@@ -414,7 +582,17 @@ class ViralClipPicker:
                 min_sec=self.config.min_clip_sec,
                 max_sec=self.config.max_clip_sec,
                 fallback_sec=self.config.fallback_clip_sec,
+                backtrack_context=True,
+                blocked_intervals=blocked,
+                pre_pad_sec=0.12,
+                post_pad_sec=0.28,
             )
+            if blocked:
+                start_sec, end_sec = trim_interval_away_from_ads(start_sec, end_sec, blocked)
+                if is_interval_overlapping_ads(start_sec, end_sec, blocked, min_overlap_sec=2.0):
+                    logger.info("Пропуск клипа [%.1f–%.1f], попадающего на рекламную вставку.", start_sec, end_sec)
+                    continue
+
             duration = end_sec - start_sec
             if duration < self.config.min_clip_sec or duration > max_allowed:
                 continue
@@ -423,6 +601,8 @@ class ViralClipPicker:
 
             score = float(item.get("score") or 5.0)
             title = str(item.get("title") or "Виральный момент").strip()[:95]
+            raw_hook = str(item.get("hook") or "").strip().strip('"\'«»')
+            hook = raw_hook[:48]
             description = str(item.get("description") or title).strip()[:500]
             raw_tags = item.get("hashtags") or ["#shorts"]
             if isinstance(raw_tags, str):
@@ -435,6 +615,7 @@ class ViralClipPicker:
                 title=title,
                 description=description,
                 hashtags=hashtags[:8],
+                hook=hook,
             )
             accepted_specs.append(spec)
             validated.append((score, spec))
@@ -451,6 +632,8 @@ class ViralClipPicker:
         sentences: list[SentenceSpan],
         video_duration: float,
         max_clips: int,
+        *,
+        blocked_intervals: list[tuple[float, float]] | None = None,
     ) -> list[ClipSpec]:
         """Валидирует JSON-ответ LLM и выравнивает тайминги по предложениям."""
         return [
@@ -460,6 +643,7 @@ class ViralClipPicker:
                 sentences,
                 video_duration,
                 max_clips,
+                blocked_intervals=blocked_intervals,
             )
         ]
 
@@ -469,11 +653,14 @@ class ViralClipPicker:
         video_title: str,
         video_duration: float,
         max_clips: int,
+        *,
+        blocked_intervals: list[tuple[float, float]] | None = None,
     ) -> list[ClipSpec]:
-        logger.warning("Используется fallback-нарезка равномерными фрагментами по ~45 сек.")
+        logger.warning("Используется fallback-нарезка равномерными фрагментами по целым предложениям.")
         if video_duration < self.config.min_clip_sec:
             return []
 
+        blocked = blocked_intervals or []
         target_count = min(max_clips, max(1, int(video_duration // (self.config.fallback_clip_sec * 2)) or 3))
         step = video_duration / (target_count + 1)
         clips: list[ClipSpec] = []
@@ -490,7 +677,15 @@ class ViralClipPicker:
                 min_sec=self.config.min_clip_sec,
                 max_sec=self.config.max_clip_sec,
                 fallback_sec=self.config.fallback_clip_sec,
+                backtrack_context=True,
+                blocked_intervals=blocked,
+                pre_pad_sec=0.12,
+                post_pad_sec=0.28,
             )
+            if blocked:
+                start_sec, end_sec = trim_interval_away_from_ads(start_sec, end_sec, blocked)
+                if is_interval_overlapping_ads(start_sec, end_sec, blocked, min_overlap_sec=2.0):
+                    continue
 
             if (end_sec - start_sec) < self.config.min_clip_sec or _has_heavy_overlap(start_sec, end_sec, clips):
                 continue
@@ -502,6 +697,7 @@ class ViralClipPicker:
                     title=f"{video_title[:60]} — часть {len(clips) + 1}",
                     description=f"Яркий момент из видео «{video_title}».",
                     hashtags=["#shorts", "#reels", "#tiktok"],
+                    hook="",
                 )
             )
             if len(clips) >= max_clips:

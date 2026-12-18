@@ -40,6 +40,10 @@ export const DEFAULT_CLIPPER_SETTINGS: ClipperSettings = {
   uniqualizeMode: 'light',
   videoPreset: 'medium',
   videoCrf: 21,
+  skipSponsors: true,
+  enableHookBanner: true,
+  dynamicZoom: true,
+  trimDeadAir: true,
   transcriptionBackend: 'auto',
   whisperModel: 'small',
   whisperLanguage: 'auto',
@@ -112,6 +116,10 @@ export function sanitizeClipperSettings(raw: unknown): ClipperSettings {
     uniqualizeMode: pickEnum<UniqualizeMode>(obj.uniqualizeMode, ['off', 'light', 'medium'], d.uniqualizeMode),
     videoPreset: pickEnum<VideoPreset>(obj.videoPreset, ['ultrafast', 'fast', 'medium'], d.videoPreset),
     videoCrf: clampNumber(obj.videoCrf, d.videoCrf, 18, 28, true),
+    skipSponsors: typeof obj.skipSponsors === 'boolean' ? obj.skipSponsors : d.skipSponsors,
+    enableHookBanner: typeof obj.enableHookBanner === 'boolean' ? obj.enableHookBanner : d.enableHookBanner,
+    dynamicZoom: typeof obj.dynamicZoom === 'boolean' ? obj.dynamicZoom : d.dynamicZoom,
+    trimDeadAir: typeof obj.trimDeadAir === 'boolean' ? obj.trimDeadAir : d.trimDeadAir,
     transcriptionBackend: pickEnum<TranscriptionBackend>(
       obj.transcriptionBackend,
       ['auto', 'groq', 'local'],
@@ -161,5 +169,12 @@ export function summarizeClipperSettings(settings: ClipperSettings): string {
     settings.publishYoutube ? 'Shorts' : null,
   ].filter(Boolean);
   const pubLabel = targets.length > 0 ? targets.join(' + ') : 'только артефакты';
-  return `До ${settings.maxClips} клипов (${settings.minClipSec}–${settings.maxClipSec} с) · ${aiLabel} · ${frameLabel} · ${uniqLabel} · ${pubLabel}`;
+  const proFlags = [
+    settings.skipSponsors ? 'анти-реклама' : null,
+    settings.trimDeadAir ? 'без пауз' : null,
+    settings.dynamicZoom ? 'динамичный зум' : null,
+    settings.enableHookBanner ? 'хук-баннер' : null,
+  ].filter(Boolean);
+  const proPart = proFlags.length > 0 ? ` · ${proFlags.join(' + ')}` : '';
+  return `До ${settings.maxClips} клипов (${settings.minClipSec}–${settings.maxClipSec} с) · ${aiLabel} · ${frameLabel} · ${uniqLabel}${proPart} · ${pubLabel}`;
 }

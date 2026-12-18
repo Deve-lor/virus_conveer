@@ -91,6 +91,10 @@ class AppConfig:
     uniqualize_mode: str = "light"
     video_preset: str = "medium"
     video_crf: int = 21
+    skip_sponsors: bool = True
+    enable_hook_banner: bool = True
+    dynamic_zoom: bool = True
+    trim_dead_air: bool = True
 
     # Транскрибация и LLM
     transcription_backend: str = "auto"
@@ -253,6 +257,10 @@ class AppConfig:
             video_preset = "medium"
 
         video_crf = max(18, min(int(ui_cfg.get("videoCrf") or 21), 28))
+        skip_sponsors = bool(ui_cfg["skipSponsors"]) if "skipSponsors" in ui_cfg else True
+        enable_hook_banner = bool(ui_cfg["enableHookBanner"]) if "enableHookBanner" in ui_cfg else True
+        dynamic_zoom = bool(ui_cfg["dynamicZoom"]) if "dynamicZoom" in ui_cfg else True
+        trim_dead_air = bool(ui_cfg["trimDeadAir"]) if "trimDeadAir" in ui_cfg else True
 
         transcription_backend = str(ui_cfg.get("transcriptionBackend") or "auto").strip().lower()
         if transcription_backend not in {"auto", "groq", "local"}:
@@ -308,6 +316,10 @@ class AppConfig:
             uniqualize_mode=uniqualize_mode,
             video_preset=video_preset,
             video_crf=video_crf,
+            skip_sponsors=skip_sponsors,
+            enable_hook_banner=enable_hook_banner,
+            dynamic_zoom=dynamic_zoom,
+            trim_dead_air=trim_dead_air,
             transcription_backend=transcription_backend,
             whisper_model=whisper_model,
             whisper_language=whisper_language,

@@ -490,6 +490,133 @@ class UpgradeFeaturesTests(unittest.TestCase):
         self.assertIn("setpts=PTS/1.0200", vf)
 
 
+class ProEditingTests(unittest.TestCase):
+    def test_detect_transcript_ad_segments_finds_ru_and_en_promos(self) -> None:
+        from viral_clipper.models import SentenceSpan
+        from viral_clipper.sponsor_filter import (
+            detect_transcript_ad_segments,
+            filter_sentences_excluding_ads,
+            trim_interval_away_from_ads,
+        )
+
+        sentences = [
+            SentenceSpan(0.0, 8.0, "Он вылетел с трассы и взорвал машину."),
+            SentenceSpan(8.5, 16.0, "А спонсор этого выпуска — лучший сервис VPN."),
+            SentenceSpan(16.2, 22.0, "Переходи по ссылке в описании и вводи промокод GTA."),
+            SentenceSpan(23.0, 32.0, "После этого он выиграл гонку за секунду до финиша!"),
+        ]
+        ads = detect_transcript_ad_segments(sentences)
+        self.assertEqual(len(ads), 1)
+        self.assertLessEqual(ads[0][0], 8.6)
+        self.assertGreaterEqual(ads[0][1], 21.9)
+
+        kept = filter_sentences_excluding_ads(sentences, ads)
+        self.assertEqual(len(kept), 2)
+        self.assertEqual(kept[0].start, 0.0)
+        self.assertEqual(kept[1].start, 23.0)
+
+        trimmed_s, trimmed_e = trim_interval_away_from_ads(18.0, 35.0, ads)
+        self.assertGreaterEqual(trimmed_s, 22.0)
+        self.assertEqual(trimmed_e, 35.0)
+
+    def test_backtrack_context_pulls_setup_sentence_for_dangling_start(self) -> None:
+        from viral_clipper.models import SentenceSpan
+        from viral_clipper.viral_picker import align_range_to_sentences, starts_mid_thought
+
+        self.assertTrue(starts_mid_thought("И вот он прыгнул с крыши!"))
+        self.assertTrue(starts_mid_thought("Поэтому мы решили проверить баг."))
+        self.assertFalse(starts_mid_thought("Стример случайно сломал сервер!"))
+        sentences = [
+            SentenceSpan(0.0, 12.0, "Стример зашёл на секретный сервер с сотней игроков."),
+            SentenceSpan(12.4, 24.0, "И вот он нажал красную кнопку прямо в центре города."),
+            SentenceSpan(24.5, 42.0, "Через три секунды вся карта буквально взорвалась!"),
+        ]
+        # Намеренно указываем сырой старт на предложение, начинающееся с "И вот он..."
+        start, end = align_range_to_sentences(
+            12.4,
+            42.0,
+            sentences,
+            video_duration=60.0,
+            min_sec=25.0,
+            max_sec=59.0,
+            backtrack_context=True,
+            pre_pad_sec=0.1,
+            post_pad_sec=0.2,
+        )
+        self.assertEqual(start, 0.0)
+        self.assertAlmostEqual(end, 42.2, places=2)
+
+    def test_smart_subtitles_group_by_punctuation_and_add_hook_banner(self) -> None:
+        from viral_clipper.subtitles import group_words_into_chunks
+
+        words = [
+            WordTiming("Привет", 0.0, 0.4),
+            WordTiming("всем!", 0.45, 0.9),
+            WordTiming("Сегодня", 1.0, 1.4),
+            WordTiming("жёсткий", 1.45, 1.9),
+            WordTiming("баг.", 1.95, 2.4),
+        ]
+        chunks = group_words_into_chunks(words, words_per_chunk=3)
+        self.assertEqual([[w.word for w in c] for c in chunks], [["Привет", "всем!"], ["Сегодня", "жёсткий", "баг."]])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ass_path = Path(tmp) / "hook.ass"
+            generate_ass_subtitles(
+                words,
+                clip_start=0.0,
+                clip_end=10.0,
+                output_ass_path=ass_path,
+                hook_text="ОН СЛОМАЛ СЕРВЕР",
+            )
+            content = ass_path.read_text(encoding="utf-8")
+        self.assertIn("Style: Hook,", content)
+        self.assertIn("ОН СЛОМАЛ СЕРВЕР", content)
+        self.assertIn(r"\fad(120,280)", content)
+        self.assertIn(r"{\rDefault}", content)
+
+    def test_compute_keep_segments_trims_dead_air_and_remaps_words(self) -> None:
+        from viral_clipper.clipper import (
+            build_ffmpeg_render_args,
+            compute_keep_segments,
+            remap_words_to_segments,
+        )
+
+        words = [
+            WordTiming("Начало", 10.0, 11.4),
+            WordTiming("истории.", 11.5, 13.0),
+            # Долгая пауза тишины ~3.6 секунды
+            WordTiming("Развязка", 16.6, 18.0),
+            WordTiming("финала!", 18.1, 19.6),
+        ]
+        segments = compute_keep_segments(words, 10.0, 20.0, min_silence_sec=1.25, pad_sec=0.14)
+        self.assertEqual(len(segments), 2)
+        remapped = remap_words_to_segments(words, segments)
+        self.assertEqual(len(remapped), 4)
+        # После вырезки паузы "Развязка" начинается заметно раньше, чем 6.6 сек
+        self.assertLess(remapped[2].start, 4.0)
+
+        args = build_ffmpeg_render_args(
+            source_video=Path("in.mp4"),
+            output_path=Path("out.mp4"),
+            start_sec=10.0,
+            duration_sec=7.0,
+            ass_path=None,
+            framing_mode="blur_bg",
+            crop_position="center",
+            uniqualize_mode="light",
+            video_preset="fast",
+            video_crf=21,
+            dynamic_zoom=True,
+            keep_segments=segments,
+        )
+        fc = args[args.index("-filter_complex") + 1]
+        self.assertIn("concat=n=2:v=1:a=1", fc)
+        self.assertIn("highpass=f=75", fc)
+        self.assertIn("acompressor=", fc)
+        self.assertIn("pbar", fc)
+
+
 if __name__ == "__main__":
     unittest.main()
+
 

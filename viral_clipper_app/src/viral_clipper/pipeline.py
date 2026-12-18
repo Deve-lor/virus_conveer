@@ -7,7 +7,7 @@ import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .clipper import VideoClipper
+from .clipper import VideoClipper, compute_keep_segments, remap_words_to_segments
 from .config import AppConfig
 from .downloader import VideoDownloader
 from .models import RenderedClip
@@ -102,7 +102,12 @@ class ViralPipeline:
             )
 
             logger.info("Шаг 2/4: Выбор виральных фрагментов (%s)...", self.config.selection_mode)
-            clip_specs = self.picker.pick_clips(transcript, video.title, video.duration)
+            clip_specs = self.picker.pick_clips(
+                transcript,
+                video.title,
+                video.duration,
+                video_id=video.video_id,
+            )
             if not clip_specs:
                 logger.warning("Подходящие фрагменты не найдены для %s.", video.video_id)
                 self.state.mark_video(video.video_id, video.title, status="no_clips")
@@ -110,6 +115,22 @@ class ViralPipeline:
 
             logger.info("Выбрано фрагментов: %d", len(clip_specs))
             for idx, spec in enumerate(clip_specs, start=1):
+                keep_segments = (
+                    compute_keep_segments(transcript.words, spec.start, spec.end)
+                    if self.config.trim_dead_air
+                    else [(spec.start, spec.end)]
+                )
+                trimmed_count = len(keep_segments) - 1
+                if trimmed_count > 0:
+                    kept_dur = sum(e - s for s, e in keep_segments)
+                    logger.info(
+                        "Динамичный монтаж клипа %d: вырезано %d длинных пауз (%.1f → %.1f сек).",
+                        idx,
+                        trimmed_count,
+                        spec.duration,
+                        kept_dur,
+                    )
+
                 logger.info(
                     "Шаг 3/4: Нарезка клипа %d/%d [%.2f–%.2f сек]: %s",
                     idx,
@@ -119,16 +140,29 @@ class ViralPipeline:
                     spec.title,
                 )
                 ass_path: Path | None = None
-                if self.config.enable_subtitles:
+                if self.config.enable_subtitles or (self.config.enable_hook_banner and spec.hook):
                     ass_path = clips_temp_dir / f"{video.video_id}_clip_{idx}.ass"
+                    use_relative = len(keep_segments) > 1
+                    sub_words = (
+                        remap_words_to_segments(transcript.words, keep_segments)
+                        if use_relative
+                        else transcript.words
+                    )
+                    effective_end = (
+                        spec.start + sum(e - s for s, e in keep_segments)
+                        if use_relative
+                        else spec.end
+                    )
                     generate_ass_subtitles(
-                        words=transcript.words,
+                        words=sub_words if self.config.enable_subtitles else [],
                         clip_start=spec.start,
-                        clip_end=spec.end,
+                        clip_end=effective_end,
                         output_ass_path=ass_path,
                         words_per_chunk=self.config.words_per_chunk,
                         font_size=self.config.subtitle_font_size,
                         highlight_color=self.config.subtitle_highlight_color,
+                        hook_text=spec.hook if self.config.enable_hook_banner else "",
+                        words_are_relative=use_relative,
                     )
                 rendered = self.clipper.render(
                     source_video=video.filepath,
@@ -137,6 +171,7 @@ class ViralPipeline:
                     clip_index=idx,
                     spec=spec,
                     temp_dir=clips_temp_dir,
+                    keep_segments=keep_segments if len(keep_segments) > 1 else None,
                 )
 
                 logger.info("Шаг 4/4: Публикация клипа %d/%d...", idx, len(clip_specs))

@@ -39,6 +39,10 @@ export interface ClipperSettings {
   uniqualizeMode: UniqualizeMode;
   videoPreset: VideoPreset;
   videoCrf: number;
+  skipSponsors: boolean;
+  enableHookBanner: boolean;
+  dynamicZoom: boolean;
+  trimDeadAir: boolean;
   transcriptionBackend: TranscriptionBackend;
   whisperModel: WhisperModelSize;
   whisperLanguage: WhisperLanguage;

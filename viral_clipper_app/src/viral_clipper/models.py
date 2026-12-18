@@ -63,6 +63,7 @@ class ClipSpec:
     title: str
     description: str
     hashtags: list[str]
+    hook: str = ""
 
     @property
     def duration(self) -> float:

@@ -28,6 +28,10 @@ test('sanitizeClipperSettings clamps out-of-range bounds and preserves valid inv
     ytMinViews: -50,
     enableSubtitles: false,
     publishYoutube: false,
+    skipSponsors: false,
+    enableHookBanner: true,
+    dynamicZoom: true,
+    trimDeadAir: false,
   });
 
   assert.equal(sanitized.ytSourceUrl, 'https://www.youtube.com/@TheBrainDit');
@@ -49,6 +53,10 @@ test('sanitizeClipperSettings clamps out-of-range bounds and preserves valid inv
   assert.equal(sanitized.ytMinViews, 0);
   assert.equal(sanitized.enableSubtitles, false);
   assert.equal(sanitized.publishYoutube, false);
+  assert.equal(sanitized.skipSponsors, false);
+  assert.equal(sanitized.enableHookBanner, true);
+  assert.equal(sanitized.dynamicZoom, true);
+  assert.equal(sanitized.trimDeadAir, false);
 });
 
 test('summarizeClipperSettings formats concise Russian overview string', () => {
@@ -61,9 +69,17 @@ test('summarizeClipperSettings formats concise Russian overview string', () => {
     publishTelegram: false,
     publishVk: false,
     publishYoutube: false,
+    skipSponsors: true,
+    trimDeadAir: true,
+    dynamicZoom: true,
+    enableHookBanner: true,
   });
   assert.match(summary, /равномерно/);
   assert.match(summary, /трекинг лица/);
   assert.match(summary, /уникал\. средн\./);
+  assert.match(summary, /анти-реклама/);
+  assert.match(summary, /без пауз/);
+  assert.match(summary, /динамичный зум/);
+  assert.match(summary, /хук-баннер/);
   assert.match(summary, /только артефакты/);
 });

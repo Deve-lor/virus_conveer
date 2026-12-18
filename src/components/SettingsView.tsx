@@ -354,6 +354,36 @@ export function SettingsView({
             </div>
           )}
 
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+            <label className="flex items-start gap-2.5 p-2.5 border border-slate-200 rounded-lg text-xs text-slate-800 cursor-pointer hover:bg-slate-50">
+              <input
+                id="cfg-skip-sponsors"
+                type="checkbox"
+                checked={settings.skipSponsors}
+                onChange={(e) => update('skipSponsors', e.target.checked)}
+                className="mt-0.5 w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600 shrink-0"
+              />
+              <span>
+                <span className="font-medium block">Вырезать рекламу и спонсоров</span>
+                <span className="text-slate-500">SponsorBlock + поиск промокодов и подписок</span>
+              </span>
+            </label>
+
+            <label className="flex items-start gap-2.5 p-2.5 border border-slate-200 rounded-lg text-xs text-slate-800 cursor-pointer hover:bg-slate-50">
+              <input
+                id="cfg-trim-dead-air"
+                type="checkbox"
+                checked={settings.trimDeadAir}
+                onChange={(e) => update('trimDeadAir', e.target.checked)}
+                className="mt-0.5 w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600 shrink-0"
+              />
+              <span>
+                <span className="font-medium block">Удалять паузы тишины</span>
+                <span className="text-slate-500">Сжимает заминки длиннее 1.2 сек</span>
+              </span>
+            </label>
+          </div>
+
           <div className="grid grid-cols-2 gap-4">
             <div className="space-y-1.5">
               <label htmlFor="cfg-max-clips" className="block text-xs font-medium text-slate-700">
@@ -428,17 +458,49 @@ export function SettingsView({
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5 pt-1">
-            <input
-              id="cfg-enable-subs"
-              type="checkbox"
-              checked={settings.enableSubtitles}
-              onChange={(e) => update('enableSubtitles', e.target.checked)}
-              className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600"
-            />
-            <label htmlFor="cfg-enable-subs" className="text-xs font-medium text-slate-800">
-              Вшивать динамические субтитры в клипы (TikTok-стиль)
+          <div className="flex flex-col gap-2 pt-1">
+            <label className="flex items-center gap-2.5 cursor-pointer">
+              <input
+                id="cfg-enable-subs"
+                type="checkbox"
+                checked={settings.enableSubtitles}
+                onChange={(e) => update('enableSubtitles', e.target.checked)}
+                className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+              />
+              <span className="text-xs font-medium text-slate-800">
+                Вшивать динамические субтитры в клипы (Shorts/TikTok-стиль)
+              </span>
             </label>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+              <label className="flex items-start gap-2.5 p-2.5 border border-slate-200 rounded-lg text-xs text-slate-800 cursor-pointer hover:bg-slate-50">
+                <input
+                  id="cfg-hook-banner"
+                  type="checkbox"
+                  checked={settings.enableHookBanner}
+                  onChange={(e) => update('enableHookBanner', e.target.checked)}
+                  className="mt-0.5 w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600 shrink-0"
+                />
+                <span>
+                  <span className="font-medium block">Хук-заголовок (первые 3 сек)</span>
+                  <span className="text-slate-500">Короткая цепляющая плашка сверху</span>
+                </span>
+              </label>
+
+              <label className="flex items-start gap-2.5 p-2.5 border border-slate-200 rounded-lg text-xs text-slate-800 cursor-pointer hover:bg-slate-50">
+                <input
+                  id="cfg-dynamic-zoom"
+                  type="checkbox"
+                  checked={settings.dynamicZoom}
+                  onChange={(e) => update('dynamicZoom', e.target.checked)}
+                  className="mt-0.5 w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600 shrink-0"
+                />
+                <span>
+                  <span className="font-medium block">Динамичный зум + прогресс-бар</span>
+                  <span className="text-slate-500">Плавное приближение и полоса досмотра</span>
+                </span>
+              </label>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -494,38 +556,56 @@ export function SettingsView({
           </div>
 
           {/* Наглядный макет субтитров на тёмном кадре */}
-          <div className="p-4 bg-slate-900 rounded-lg flex items-center justify-between gap-4">
-            <div className="text-xs text-slate-400">
-              <div>
-                Компоновка:{' '}
-                {settings.framingMode === 'blur_bg'
-                  ? '16:9 на размытом фоне'
-                  : settings.framingMode === 'face_track'
-                    ? 'Авто-трекинг лица 9:16'
-                    : `Кроп 9:16 (${settings.cropPosition === 'top' ? 'верх' : settings.cropPosition === 'bottom' ? 'низ' : 'центр'})`}
+          <div className="p-4 bg-slate-900 rounded-lg space-y-3">
+            <div className="flex items-center justify-between gap-4">
+              <div className="text-xs text-slate-400">
+                <div>
+                  Компоновка:{' '}
+                  {settings.framingMode === 'blur_bg'
+                    ? '16:9 на размытом фоне'
+                    : settings.framingMode === 'face_track'
+                      ? 'Авто-трекинг лица 9:16'
+                      : `Кроп 9:16 (${settings.cropPosition === 'top' ? 'верх' : settings.cropPosition === 'bottom' ? 'низ' : 'центр'})`}
+                </div>
+                <div className="mt-0.5">
+                  Уникализация:{' '}
+                  {settings.uniqualizeMode === 'off'
+                    ? 'выкл'
+                    : settings.uniqualizeMode === 'medium'
+                      ? 'средняя (1.04×, тон, зум, зерно)'
+                      : 'лёгкая (1.02×, зум, цвет)'}
+                </div>
+                {settings.enableHookBanner && (
+                  <div
+                    className="mt-2 inline-block px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-slate-950 rounded-sm"
+                    style={{ backgroundColor: HIGHLIGHT_SWATCH[settings.subtitleHighlightColor] }}
+                  >
+                    ОН НЕ ОЖИДАЛ ТАКОГО
+                  </div>
+                )}
               </div>
-              <div className="mt-0.5">
-                Уникализация:{' '}
-                {settings.uniqualizeMode === 'off'
-                  ? 'выкл'
-                  : settings.uniqualizeMode === 'medium'
-                    ? 'средняя (1.04×, тон, зум, зерно)'
-                    : 'лёгкая (1.02×, зум, цвет)'}
+              <div className="text-right font-bold tracking-wide uppercase text-sm text-white shrink-0">
+                {settings.enableSubtitles ? (
+                  <>
+                    ЭТО{' '}
+                    <span style={{ color: HIGHLIGHT_SWATCH[settings.subtitleHighlightColor] }}>
+                      МОМЕНТ
+                    </span>
+                    {settings.wordsPerChunk >= 3 ? ' ДНЯ' : ''}
+                  </>
+                ) : (
+                  <span className="text-slate-500 font-normal normal-case">Субтитры отключены</span>
+                )}
               </div>
             </div>
-            <div className="text-right font-bold tracking-wide uppercase text-sm text-white">
-              {settings.enableSubtitles ? (
-                <>
-                  ЭТО{' '}
-                  <span style={{ color: HIGHLIGHT_SWATCH[settings.subtitleHighlightColor] }}>
-                    МОМЕНТ
-                  </span>
-                  {settings.wordsPerChunk >= 3 ? ' ДНЯ' : ''}
-                </>
-              ) : (
-                <span className="text-slate-500 font-normal normal-case">Субтитры отключены</span>
-              )}
-            </div>
+            {settings.dynamicZoom && (
+              <div className="w-full h-1 bg-slate-700/80 rounded-full overflow-hidden">
+                <div
+                  className="h-full w-2/3 rounded-full"
+                  style={{ backgroundColor: HIGHLIGHT_SWATCH[settings.subtitleHighlightColor] }}
+                />
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
