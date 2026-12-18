@@ -82,7 +82,7 @@ jobs:
       - name: Install FFmpeg and fonts
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core fonts-liberation
+          sudo apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core fonts-liberation espeak-ng
           fc-cache -f
 
       - name: Install Python dependencies

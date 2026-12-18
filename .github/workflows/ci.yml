@@ -47,10 +47,10 @@ jobs:
           cache: pip
           cache-dependency-path: contentforge/backend/requirements.txt
 
-      - name: Install FFmpeg
+      - name: Install FFmpeg and espeak-ng
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg
+          sudo apt-get install -y --no-install-recommends ffmpeg espeak-ng
 
       - name: Install Python dependencies
         run: |
