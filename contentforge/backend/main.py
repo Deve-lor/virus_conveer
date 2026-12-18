@@ -370,70 +370,95 @@ def get_audio_duration(audio_path: Path) -> float:
         return 4.5
 
 
-async def synthesize_voice_clip(
-    text: str, voice: str, raw_path: Path, state: Dict[str, bool]
+async def _synth_with_provider(
+    provider: str, text: str, voice: str, lang: str, raw_path: Path
 ) -> Path:
-    """Synthesize speech with fallbacks: edge-tts -> gTTS -> espeak-ng.
-
-    ``state`` remembers failed providers for the current job so the pipeline
-    does not wait on the same broken service for every scene.
-    """
-    lang = "ru" if voice.lower().startswith("ru-") else "en"
-    errors: List[str] = []
-
-    if state.get("edge", True):
+    if provider == "gtts":
+        if gTTS is None:
+            raise RuntimeError("gTTS не установлен")
+        candidate = raw_path.with_suffix(".gtts.mp3")
+        await asyncio.to_thread(
+            lambda: gTTS(text=text, lang=lang, slow=False).save(str(candidate))
+        )
+    elif provider == "edge":
+        candidate = raw_path.with_suffix(".edge.mp3")
+        last_exc: Optional[Exception] = None
         for attempt in range(2):
-            candidate = raw_path.with_suffix(".edge.mp3")
             try:
                 comm = edge_tts.Communicate(text, voice)
                 await comm.save(str(candidate))
-                if candidate.exists() and candidate.stat().st_size > 0:
-                    emit_log("success", "TTS", f"edge-tts ({voice})")
-                    return candidate
-                raise RuntimeError("пустой файл")
+                last_exc = None
+                break
             except Exception as exc:
-                errors.append(f"edge-tts: {exc}")
+                last_exc = exc
                 candidate.unlink(missing_ok=True)
                 if attempt == 0:
                     await asyncio.sleep(1.0)
-        state["edge"] = False
-        emit_log(
-            "warn",
-            "TTS",
-            f"edge-tts недоступен, переключаюсь на gTTS: {errors[-1]}",
-        )
-
-    if state.get("gtts", True) and gTTS is not None:
-        candidate = raw_path.with_suffix(".gtts.mp3")
-        try:
-            await asyncio.to_thread(
-                lambda: gTTS(text=text, lang=lang, slow=False).save(str(candidate))
-            )
-            if candidate.exists() and candidate.stat().st_size > 0:
-                emit_log("success", "TTS", f"gTTS ({lang})")
-                return candidate
-            raise RuntimeError("пустой файл")
-        except Exception as exc:
-            errors.append(f"gTTS: {exc}")
-            candidate.unlink(missing_ok=True)
-            emit_log("warn", "TTS", f"gTTS недоступен: {exc}")
-
-    espeak = shutil.which("espeak-ng") or shutil.which("espeak")
-    if espeak:
+        if last_exc is not None:
+            raise last_exc
+    elif provider == "espeak":
+        espeak = shutil.which("espeak-ng") or shutil.which("espeak")
+        if not espeak:
+            raise RuntimeError("espeak-ng не найден")
         candidate = raw_path.with_suffix(".espeak.wav")
+        subprocess.run(
+            [espeak, "-v", lang, "-s", "150", "-w", str(candidate), text],
+            check=True,
+            capture_output=True,
+        )
+    else:
+        raise RuntimeError(f"Неизвестный TTS-провайдер: {provider}")
+
+    if not candidate.exists() or candidate.stat().st_size == 0:
+        candidate.unlink(missing_ok=True)
+        raise RuntimeError("пустой аудиофайл")
+    return candidate
+
+
+async def synthesize_voice_clips(
+    scenes: List[SceneInput], voice: str, job_dir: Path
+) -> List[Path]:
+    """Synthesize every scene with one consistent provider per video.
+
+    Provider order: gTTS -> edge-tts -> espeak-ng. If a provider fails on any
+    scene, the whole batch is retried with the next one so voices don't mix.
+    """
+    lang = "ru" if voice.lower().startswith("ru-") else "en"
+    providers: List[str] = []
+    if gTTS is not None:
+        providers.append("gtts")
+    providers.append("edge")
+    if shutil.which("espeak-ng") or shutil.which("espeak"):
+        providers.append("espeak")
+    labels = {
+        "gtts": f"gTTS ({lang})",
+        "edge": f"edge-tts ({voice})",
+        "espeak": f"espeak-ng ({lang})",
+    }
+    errors: List[str] = []
+
+    for provider in providers:
+        raw_files: List[Path] = []
         try:
-            subprocess.run(
-                [espeak, "-v", lang, "-s", "150", "-w", str(candidate), text],
-                check=True,
-                capture_output=True,
-            )
-            if candidate.exists() and candidate.stat().st_size > 0:
-                emit_log("warn", "TTS", f"Использую офлайн espeak-ng ({lang})")
-                return candidate
-            raise RuntimeError("пустой файл")
+            for idx, scene in enumerate(scenes):
+                raw_files.append(
+                    await _synth_with_provider(
+                        provider,
+                        scene.voice_text,
+                        voice,
+                        lang,
+                        job_dir / f"raw_voice_{idx}",
+                    )
+                )
+            emit_log("success", "TTS", f"Озвучка: {labels[provider]}")
+            return raw_files
         except Exception as exc:
-            errors.append(f"espeak-ng: {exc}")
-            candidate.unlink(missing_ok=True)
+            errors.append(f"{provider}: {exc}")
+            emit_log(
+                "warn",
+                "TTS",
+                f"{labels[provider]} недоступен ({str(exc)[:160]}) — пробую следующий",
+            )
 
     raise RuntimeError(
         "Не удалось синтезировать озвучку: " + "; ".join(errors[-3:])
@@ -454,15 +479,12 @@ async def assemble_mp4_pipeline(
     pexels_keys = get_keys_list(keys.pexelsKey, "PEXELS_API_KEY")
 
     if progress_cb:
-        progress_cb("tts", 15, "Генерация озвучки (edge-tts / gTTS / espeak-ng)...")
+        progress_cb("tts", 15, "Генерация озвучки (gTTS / edge-tts / espeak-ng)...")
 
-    tts_state = {"edge": True, "gtts": gTTS is not None}
+    raw_audio_files = await synthesize_voice_clips(scenes, voice, job_dir)
     audio_clips: List[Path] = []
     scene_durations: List[float] = []
-    for idx, scene in enumerate(scenes):
-        raw_audio = await synthesize_voice_clip(
-            scene.voice_text, voice, job_dir / f"raw_voice_{idx}", tts_state
-        )
+    for idx, raw_audio in enumerate(raw_audio_files):
         wav_path = job_dir / f"voice_{idx}.wav"
         subprocess.run(
             [
