@@ -1,0 +1,166 @@
+name: Content Factory
+
+on:
+  workflow_dispatch:
+    inputs:
+      topic:
+        description: "Тема (пусто = взять из открытых трендов; можно несколько строк)"
+        required: false
+        default: ""
+        type: string
+      count:
+        description: "Сколько роликов сгенерировать"
+        required: false
+        default: "1"
+        type: choice
+        options:
+          - "1"
+          - "2"
+          - "3"
+      language:
+        description: "Язык озвучки"
+        required: false
+        default: ru
+        type: choice
+        options:
+          - ru
+          - en
+      niche:
+        description: "Ниша"
+        required: false
+        default: "Технологии и AI"
+        type: string
+      make_banners:
+        description: "Генерировать баннеры"
+        required: false
+        default: true
+        type: boolean
+      publish_release:
+        description: "Создать GitHub Release с готовыми файлами"
+        required: false
+        default: false
+        type: boolean
+      publish_pages:
+        description: "Опубликовать галерею на GitHub Pages"
+        required: false
+        default: false
+        type: boolean
+  schedule:
+    # Ежедневно в 07:00 UTC. GitHub отключает cron после 60 дней без активности в репозитории.
+    - cron: "0 7 * * *"
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: content-factory
+  cancel-in-progress: false
+
+defaults:
+  run:
+    # Проект ContentForge лежит в подпапке contentforge/, чтобы не задевать
+    # существующий пайплайн Viral Clipper в корне репозитория.
+    working-directory: contentforge
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: contentforge/backend/requirements.txt
+
+      - name: Install FFmpeg and fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core fonts-liberation
+          fc-cache -f
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt
+
+      - name: Generate content
+        id: run
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          LOCAL_GATEWAY_URL: ${{ vars.LOCAL_GATEWAY_URL }}
+          LOCAL_GATEWAY_KEY: ${{ secrets.LOCAL_GATEWAY_KEY }}
+          INPUT_TOPIC: ${{ github.event.inputs.topic }}
+          INPUT_COUNT: ${{ github.event.inputs.count || '1' }}
+          INPUT_LANGUAGE: ${{ github.event.inputs.language || 'ru' }}
+          INPUT_NICHE: ${{ github.event.inputs.niche || 'Технологии и AI' }}
+          INPUT_MAKE_BANNERS: ${{ github.event.inputs.make_banners || 'true' }}
+          PYTHONUNBUFFERED: "1"
+        run: |
+          set -euo pipefail
+          ARGS=(--count "$INPUT_COUNT" --language "$INPUT_LANGUAGE" --niche "$INPUT_NICHE")
+          if [ -n "$INPUT_TOPIC" ]; then
+            ARGS+=(--topic "$INPUT_TOPIC")
+          fi
+          if [ "$INPUT_MAKE_BANNERS" = "false" ]; then
+            ARGS+=(--no-banners)
+          fi
+          python -m backend.actions_runner "${ARGS[@]}"
+
+      - name: Remove intermediate render files
+        if: always()
+        run: |
+          find dist_content -type d -name work -prune -exec rm -rf {} + 2>/dev/null || true
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: content-${{ github.run_number }}
+          path: contentforge/dist_content
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.publish_release == 'true' && steps.run.outcome == 'success'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: content-${{ github.run_number }}
+          name: "ContentForge #${{ github.run_number }}"
+          body: |
+            Автоматическая генерация ContentForge.
+            Запуск: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          files: |
+            contentforge/dist_content/*/site/videos/*.mp4
+            contentforge/dist_content/*/site/banners/*.png
+            contentforge/dist_content/*/site/manifest.json
+          fail_on_unmatched_files: false
+
+      - name: Upload Pages artifact
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.publish_pages == 'true' && steps.run.outcome == 'success'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ steps.run.outputs.site_dir }}
+
+  deploy-pages:
+    name: Deploy gallery to GitHub Pages
+    needs: generate
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.publish_pages == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

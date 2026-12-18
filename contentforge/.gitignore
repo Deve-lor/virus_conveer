@@ -1,0 +1,17 @@
+node_modules/
+build/
+dist/
+dist_content/
+coverage/
+.DS_Store
+*.log
+__pycache__/
+*.pyc
+.venv/
+.env*
+!.env.example
+queue.json
+backend/.env
+backend/queue.json
+backend/workspace/
+backend/outputs/

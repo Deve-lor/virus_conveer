@@ -1,0 +1,6 @@
+{
+  "name": "ContentForge Studio — Автоматизированный контент-завод",
+  "description": "SaaS-платформа для автоматического поиска виральных трендов, генерации вертикальных TikTok/Shorts роликов и рекламных баннеров на базе бесплатных LLM API.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
