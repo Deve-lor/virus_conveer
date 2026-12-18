@@ -37,9 +37,9 @@ def compute_keep_segments(
     clip_start: float,
     clip_end: float,
     *,
-    min_silence_sec: float = 1.25,
-    pad_sec: float = 0.14,
-    max_segments: int = 12,
+    min_silence_sec: float = 2.5,
+    pad_sec: float = 0.22,
+    max_segments: int = 8,
 ) -> list[tuple[float, float]]:
     """Находит рабочие сегменты внутри клипа, вырезая только длинные мёртвые паузы тишины.
 
@@ -249,15 +249,8 @@ def build_ffmpeg_render_args(
     def _build_layout_graph(v_in: str, v_out: str) -> str:
         tail = ",".join(["format=yuv420p", *post_crop_filters])
         if framing_mode == "blur_bg":
-            fg_filters = (
-                "scale=1080:-2:force_original_aspect_ratio=decrease"
-            )
-            if dynamic_zoom:
-                # Плавный «дышащий» зум (100%–103.2%) без рывков и без сильного среза краёв
-                fg_filters += (
-                    ",scale=w='trunc(1080*(1+0.032*max(0,sin(2*PI*t/8.5)))/2)*2':h=-2:eval=frame"
-                    ",crop=1080:'min(ih,640)':(iw-ow)/2:(ih-oh)/2"
-                )
+            # Статичный, абсолютно стабильный кадр 16:9 без попиксельного дрожания/тряски
+            fg_filters = "scale=1080:-2:force_original_aspect_ratio=decrease"
             graph = (
                 f"[{v_in}]split=2[bg_in][fg_in];"
                 "[bg_in]scale=1080:1920:force_original_aspect_ratio=increase,"
@@ -270,15 +263,9 @@ def build_ffmpeg_render_args(
                 crop_x_expr = f"clip(iw*{face_x_ratio:.3f}-ow/2\\,0\\,iw-ow)"
             else:
                 crop_x_expr = "(iw-ow)/2"
-            zoom_tail = (
-                ",scale=w='trunc(1080*(1+0.032*max(0,sin(2*PI*t/8.5)))/2)*2':h=-2:eval=frame,"
-                "crop=1080:1920:(iw-ow)/2:(ih-oh)/2"
-                if dynamic_zoom
-                else ""
-            )
             graph = (
                 f"[{v_in}]scale=1080:1920:force_original_aspect_ratio=increase,"
-                f"crop=1080:1920:{crop_x_expr}:{crop_y_expr}{zoom_tail}[comp]"
+                f"crop=1080:1920:{crop_x_expr}:{crop_y_expr}[comp]"
             )
 
         if dynamic_zoom:

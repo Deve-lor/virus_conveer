@@ -58,13 +58,10 @@ AD_PHRASE_PATTERNS: tuple[re.Pattern[str], ...] = (
 SOFT_AD_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bподписк\w*\b", re.IGNORECASE),
     re.compile(r"\bрозыгрыш\w*\b", re.IGNORECASE),
-    re.compile(r"\bреклам\w*\b", re.IGNORECASE),
-    re.compile(r"\bдонат\w*\b", re.IGNORECASE),
     re.compile(r"\bмерч\w*\b", re.IGNORECASE),
-    re.compile(r"\bпартнёр\w*|\bпартнер\w*\b", re.IGNORECASE),
     re.compile(r"\bбесплатн\w*\s+(пробн\w*|период|доступ|месяц)\b", re.IGNORECASE),
     re.compile(r"\b(patreon|boosty|twitch\.tv|vpn|впн)\b", re.IGNORECASE),
-    re.compile(r"\b(free\s+trial|discount|merch|giveaway|subscribe)\b", re.IGNORECASE),
+    re.compile(r"\b(free\s+trial|discount|merch|giveaway)\b", re.IGNORECASE),
 )
 
 

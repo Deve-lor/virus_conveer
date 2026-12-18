@@ -378,8 +378,8 @@ export function SettingsView({
                 className="mt-0.5 w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600 shrink-0"
               />
               <span>
-                <span className="font-medium block">Удалять паузы тишины</span>
-                <span className="text-slate-500">Сжимает заминки длиннее 1.2 сек</span>
+                <span className="font-medium block">Удалять длинные паузы тишины</span>
+                <span className="text-slate-500">Вырезает только заминки длиннее 2.5 сек</span>
               </span>
             </label>
           </div>
@@ -496,8 +496,8 @@ export function SettingsView({
                   className="mt-0.5 w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600 shrink-0"
                 />
                 <span>
-                  <span className="font-medium block">Динамичный зум + прогресс-бар</span>
-                  <span className="text-slate-500">Плавное приближение и полоса досмотра</span>
+                  <span className="font-medium block">Полоса прогресса досмотра</span>
+                  <span className="text-slate-500">Плавный индикатор под кадром (без тряски)</span>
                 </span>
               </label>
             </div>

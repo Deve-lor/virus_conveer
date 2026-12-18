@@ -60,7 +60,7 @@ def build_sentences(transcript: Transcript) -> list[SentenceSpan]:
         if sent_start is None:
             sent_start = w.start
 
-        if buf_words and (w.start - prev_end) > 0.9:
+        if buf_words and (w.start - prev_end) > 1.8:
             sentences.append(
                 SentenceSpan(
                     start=float(sent_start),
@@ -75,10 +75,9 @@ def build_sentences(transcript: Transcript) -> list[SentenceSpan]:
         prev_end = w.end
 
         is_end_punct = bool(SENTENCE_END_RE.search(w.word))
-        is_long_clause = len(buf_words) >= 16 and bool(CLAUSE_END_RE.search(w.word))
-        is_run_on = len(buf_words) >= 24
+        is_run_on = len(buf_words) >= 40
         is_last = idx == len(transcript.words) - 1
-        if is_end_punct or is_long_clause or is_run_on or is_last:
+        if is_end_punct or is_run_on or is_last:
             sentences.append(
                 SentenceSpan(
                     start=float(sent_start),
@@ -231,7 +230,13 @@ def split_transcript_chunks(
     if not sentences:
         return []
 
-    formatted_lines = [f"[{s.start:.2f} - {s.end:.2f}] {s.text}" for s in sentences]
+    formatted_lines: list[str] = []
+    prev_end: float | None = None
+    for s in sentences:
+        if prev_end is not None and (s.start - prev_end) > 6.0:
+            formatted_lines.append("--- [ПРОПУЩЕНО / ПАУЗА ИЛИ РЕКЛАМА — НЕ ОБЪЕДИНЯТЬ В ОДИН КЛИП] ---")
+        formatted_lines.append(f"[{s.start:.2f} - {s.end:.2f}] {s.text}")
+        prev_end = s.end
     total_chars = sum(len(line) + 1 for line in formatted_lines)
     if total_chars <= max_chars:
         return ["\n".join(formatted_lines)]
@@ -295,7 +300,9 @@ class ViralClipPicker:
             "не обрывай спикера на полуслове.\n"
             "4. НИКАКОЙ РЕКЛАМЫ И ВОДЫ: полностью игнорируй спонсорские интеграции, промокоды, "
             "VPN/букмекеров, «ссылка в описании», призывы подписаться/поставить лайк, интро, аутро и молчаливые переходы.\n"
-            "5. БЕЗ ПОВТОРОВ: клипы не должны пересекаться по смыслу и таймкодам.\n"
+            "5. НЕПРЕРЫВНЫЙ КУСОК: один клип — один непрерывный отрезок речи без скачков между темами. "
+            "КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО перепрыгивать через строку «[ПРОПУЩЕНО ...]» или склеивать два разных сюжета. "
+            "Лучше верни 3–5 по-настоящему цельных историй, чем набивать лимит рваными обрывками.\n"
             "6. ХУК-ЗАГОЛОВОК (поле hook): придумай короткую цепляющую плашку (2–5 слов, без кавычек и хештегов), "
             "которая появится сверху на первые 3 секунды и удержит взгляд (например: «ОН СЛОМАЛ СЕРВЕР», «КАК ОН ВЫЖИЛ?!»).\n"
             "7. Оцени каждый клип по score (1..10): цельность сюжета + сила хука + эмоция/панчлайн."
@@ -530,12 +537,21 @@ class ViralClipPicker:
     def _format_transcript(sentences: list[SentenceSpan], *, max_chars: int = GROQ_CHUNK_CHARS) -> str:
         lines: list[str] = []
         total_len = 0
+        prev_end: float | None = None
         for s in sentences:
+            gap_line = ""
+            if prev_end is not None and (s.start - prev_end) > 6.0:
+                gap_line = "--- [ПРОПУЩЕНО / ПАУЗА ИЛИ РЕКЛАМА — НЕ ОБЪЕДИНЯТЬ В ОДИН КЛИП] ---"
             line = f"[{s.start:.2f} - {s.end:.2f}] {s.text}"
-            if total_len + len(line) + 1 > max_chars:
+            extra = len(line) + 1 + (len(gap_line) + 1 if gap_line else 0)
+            if total_len + extra > max_chars:
                 break
+            if gap_line:
+                lines.append(gap_line)
+                total_len += len(gap_line) + 1
             lines.append(line)
             total_len += len(line) + 1
+            prev_end = s.end
         return "\n".join(lines)
 
     def _parse_llm_response_with_scores(
@@ -588,10 +604,10 @@ class ViralClipPicker:
                 post_pad_sec=0.28,
             )
             if blocked:
-                start_sec, end_sec = trim_interval_away_from_ads(start_sec, end_sec, blocked)
-                if is_interval_overlapping_ads(start_sec, end_sec, blocked, min_overlap_sec=2.0):
-                    logger.info("Пропуск клипа [%.1f–%.1f], попадающего на рекламную вставку.", start_sec, end_sec)
+                if is_interval_overlapping_ads(start_sec, end_sec, blocked, min_overlap_sec=0.8):
+                    logger.info("Пропуск клипа [%.1f–%.1f], пересекающего рекламный или вырезанный блок.", start_sec, end_sec)
                     continue
+                start_sec, end_sec = trim_interval_away_from_ads(start_sec, end_sec, blocked)
 
             duration = end_sec - start_sec
             if duration < self.config.min_clip_sec or duration > max_allowed:

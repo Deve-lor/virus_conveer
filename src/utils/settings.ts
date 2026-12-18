@@ -43,7 +43,7 @@ export const DEFAULT_CLIPPER_SETTINGS: ClipperSettings = {
   skipSponsors: true,
   enableHookBanner: true,
   dynamicZoom: true,
-  trimDeadAir: true,
+  trimDeadAir: false,
   transcriptionBackend: 'auto',
   whisperModel: 'small',
   whisperLanguage: 'auto',
@@ -172,7 +172,7 @@ export function summarizeClipperSettings(settings: ClipperSettings): string {
   const proFlags = [
     settings.skipSponsors ? 'анти-реклама' : null,
     settings.trimDeadAir ? 'без пауз' : null,
-    settings.dynamicZoom ? 'динамичный зум' : null,
+    settings.dynamicZoom ? 'прогресс-бар' : null,
     settings.enableHookBanner ? 'хук-баннер' : null,
   ].filter(Boolean);
   const proPart = proFlags.length > 0 ? ` · ${proFlags.join(' + ')}` : '';

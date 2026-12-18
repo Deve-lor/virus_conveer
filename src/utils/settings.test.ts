@@ -79,7 +79,7 @@ test('summarizeClipperSettings formats concise Russian overview string', () => {
   assert.match(summary, /уникал\. средн\./);
   assert.match(summary, /анти-реклама/);
   assert.match(summary, /без пауз/);
-  assert.match(summary, /динамичный зум/);
+  assert.match(summary, /прогресс-бар/);
   assert.match(summary, /хук-баннер/);
   assert.match(summary, /только артефакты/);
 });

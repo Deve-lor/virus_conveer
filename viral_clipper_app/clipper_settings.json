@@ -27,7 +27,7 @@
   "skipSponsors": true,
   "enableHookBanner": true,
   "dynamicZoom": true,
-  "trimDeadAir": true,
+  "trimDeadAir": false,
   "transcriptionBackend": "auto",
   "whisperModel": "small",
   "whisperLanguage": "auto",

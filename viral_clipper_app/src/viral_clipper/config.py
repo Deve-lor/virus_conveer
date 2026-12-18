@@ -94,7 +94,7 @@ class AppConfig:
     skip_sponsors: bool = True
     enable_hook_banner: bool = True
     dynamic_zoom: bool = True
-    trim_dead_air: bool = True
+    trim_dead_air: bool = False
 
     # Транскрибация и LLM
     transcription_backend: str = "auto"
@@ -260,7 +260,7 @@ class AppConfig:
         skip_sponsors = bool(ui_cfg["skipSponsors"]) if "skipSponsors" in ui_cfg else True
         enable_hook_banner = bool(ui_cfg["enableHookBanner"]) if "enableHookBanner" in ui_cfg else True
         dynamic_zoom = bool(ui_cfg["dynamicZoom"]) if "dynamicZoom" in ui_cfg else True
-        trim_dead_air = bool(ui_cfg["trimDeadAir"]) if "trimDeadAir" in ui_cfg else True
+        trim_dead_air = bool(ui_cfg["trimDeadAir"]) if "trimDeadAir" in ui_cfg else False
 
         transcription_backend = str(ui_cfg.get("transcriptionBackend") or "auto").strip().lower()
         if transcription_backend not in {"auto", "groq", "local"}:

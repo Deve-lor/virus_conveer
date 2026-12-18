@@ -611,9 +611,43 @@ class ProEditingTests(unittest.TestCase):
         )
         fc = args[args.index("-filter_complex") + 1]
         self.assertIn("concat=n=2:v=1:a=1", fc)
+        self.assertNotIn("eval=frame", fc)
         self.assertIn("highpass=f=75", fc)
         self.assertIn("acompressor=", fc)
         self.assertIn("pbar", fc)
+
+    def test_transcript_marks_gaps_and_rejects_clips_bridging_ads(self) -> None:
+        from viral_clipper.models import SentenceSpan
+        from viral_clipper.viral_picker import ViralClipPicker
+
+        cfg = AppConfig(yt_source_url="https://example.com")
+        self.assertFalse(cfg.trim_dead_air)
+        picker = ViralClipPicker(cfg)
+
+        sentences = [
+            SentenceSpan(0.0, 15.0, "Начало истории про безумный трюк."),
+            # Вырезанный рекламный блок 15.0..30.0
+            SentenceSpan(30.0, 48.0, "А потом наступила развязка."),
+        ]
+        formatted = picker._format_transcript(sentences)
+        self.assertIn("[ПРОПУЩЕНО", formatted)
+
+        # LLM пытается склеить клип [0.0, 48.0] прямо через рекламный блок (15.0..30.0) — должен быть отклонён
+        bad_json = json.dumps(
+            {
+                "clips": [
+                    {"start": 0.0, "end": 48.0, "score": 9, "title": "Склеенный клип"},
+                ]
+            }
+        )
+        with self.assertRaises(ValueError):
+            picker.parse_llm_response(
+                bad_json,
+                sentences,
+                video_duration=60.0,
+                max_clips=5,
+                blocked_intervals=[(15.0, 30.0)],
+            )
 
 
 if __name__ == "__main__":
