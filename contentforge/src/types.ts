@@ -1,4 +1,5 @@
-export type TabId = "router" | "trends" | "tiktok" | "banners" | "queue";
+export type TabId = "router" | "trends" | "tiktok" | "packs" | "banners" | "queue";
+export type MusicMood = "ambient" | "lofi" | "pulse" | "off";
 
 export type BackendMode = "integrated" | "python";
 
@@ -82,15 +83,26 @@ export interface SubtitleConfig {
   centerPosition: boolean;
 }
 
+export interface SocialCaptions {
+  tiktokCaption: string;
+  tiktokHashtags: string[];
+  instagramCaption: string;
+  instagramHashtags: string[];
+  pinnedComment: string;
+  coverText: string;
+}
+
 export interface TikTokProject {
   topicTitle: string;
   topicContext: string;
   videoTitle: string;
   hashtags: string[];
+  social?: SocialCaptions;
   voice: "ru-RU-DmitryNeural" | "ru-RU-SvetlanaNeural" | "en-US-ChristopherNeural";
   scenes: TikTokScene[];
   subtitles: SubtitleConfig;
   musicVolume: number;
+  musicMood?: MusicMood;
 }
 
 export interface BannerColorScheme {
@@ -123,6 +135,12 @@ export interface QueueItem {
   providerUsed?: string;
   videoTitle?: string;
   hashtags?: string[];
+  tiktokCaption?: string;
+  tiktokHashtags?: string[];
+  instagramCaption?: string;
+  instagramHashtags?: string[];
+  pinnedComment?: string;
+  coverText?: string;
   scenes?: TikTokScene[];
   outputUrl?: string;
   error?: string;

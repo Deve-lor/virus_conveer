@@ -22,12 +22,39 @@ try:
     from gtts import gTTS
 except Exception:  # pragma: no cover - optional fallback
     gTTS = None
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageDraw, ImageFont
 from pydantic import BaseModel, Field
+
+try:
+    from backend.social_copy import format_captions_txt, normalize_social_copy
+    from backend.media_assets import (
+        build_audio_mix_filter,
+        ensure_bg_music_track,
+        normalize_music_mood,
+    )
+    from backend.clip_pack import (
+        build_output_zip,
+        process_clip_to_vertical,
+        resolve_clip_meta,
+        safe_extract_zip,
+    )
+except ImportError:
+    from social_copy import format_captions_txt, normalize_social_copy
+    from media_assets import (
+        build_audio_mix_filter,
+        ensure_bg_music_track,
+        normalize_music_mood,
+    )
+    from clip_pack import (
+        build_output_zip,
+        process_clip_to_vertical,
+        resolve_clip_meta,
+        safe_extract_zip,
+    )
 
 BASE_DIR = Path(__file__).resolve().parent
 ENV_PATH = BASE_DIR / ".env"
@@ -132,7 +159,8 @@ class RenderVideoRequest(BaseModel):
     voice: str = "ru-RU-DmitryNeural"
     scenes: List[SceneInput]
     subtitles: SubtitleStyle = Field(default_factory=SubtitleStyle)
-    musicVolume: float = 0.2
+    musicVolume: float = 0.10
+    musicMood: Literal["ambient", "lofi", "pulse", "off"] = "ambient"
     keys: ApiKeysConfig = Field(default_factory=ApiKeysConfig)
 
 
@@ -473,6 +501,9 @@ async def assemble_mp4_pipeline(
     music_volume: float,
     keys: ApiKeysConfig,
     progress_cb=None,
+    music_mood: str = "ambient",
+    local_bg_videos: Optional[List[Path]] = None,
+    custom_music_path: Optional[Path] = None,
 ) -> str:
     job_dir = WORK_DIR / job_id
     job_dir.mkdir(parents=True, exist_ok=True)
@@ -542,7 +573,13 @@ async def assemble_mp4_pipeline(
         for idx, scene in enumerate(scenes):
             clip_path = job_dir / f"clip_{idx}.mp4"
             downloaded = False
-            for pk in pexels_keys:
+            if local_bg_videos:
+                chosen = local_bg_videos[idx % len(local_bg_videos)]
+                if chosen.exists():
+                    shutil.copy2(chosen, clip_path)
+                    downloaded = True
+                    emit_log("success", "Clip Pack", f"Сцена {idx + 1}: фон из ZIP ({chosen.name})")
+            for pk in ([] if downloaded else pexels_keys):
                 if downloaded:
                     break
                 try:
@@ -684,10 +721,23 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
     out_name = f"tiktok_{job_id}.mp4"
     out_path = OUTPUT_DIR / out_name
-    bg_music = ASSETS_DIR / "bg_music.mp3"
+    total_voice_dur = sum(scene_durations) if scene_durations else 10.0
+    norm_mood = normalize_music_mood(music_mood)
+    bg_music = (
+        ensure_bg_music_track(ASSETS_DIR, mood=norm_mood, custom_path=custom_music_path)
+        if music_volume > 0 and norm_mood != "off"
+        else None
+    )
     ass_escaped = ass_path.as_posix().replace(":", "\\:")
 
-    if bg_music.exists() and music_volume > 0:
+    if bg_music and bg_music.exists() and music_volume > 0:
+        audio_mix = build_audio_mix_filter(
+            voice_input_idx=1,
+            music_input_idx=2,
+            music_volume=music_volume,
+            duration_sec=total_voice_dur,
+            output_label="a",
+        )
         subprocess.run(
             [
                 "ffmpeg",
@@ -701,7 +751,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 "-i",
                 str(bg_music),
                 "-filter_complex",
-                f"[0:v]ass='{ass_escaped}'[v];[2:a]volume={music_volume:.2f}[bg];[1:a][bg]amix=inputs=2:duration=first[a]",
+                f"[0:v]ass='{ass_escaped}'[v];{audio_mix}",
                 "-map",
                 "[v]",
                 "-map",
@@ -714,6 +764,10 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 "yuv420p",
                 "-c:a",
                 "aac",
+                "-b:a",
+                "128k",
+                "-movflags",
+                "+faststart",
                 "-shortest",
                 str(out_path),
             ],
@@ -1068,13 +1122,37 @@ async def queue_worker_loop():
             lang_label = "Russian (Русский)" if QUEUE_STATE["language"] == "ru" else "English"
             script_res = await call_llm_router(
                 QUEUE_KEYS,
-                f'Create a 5-6 scene vertical video script about "{pending["topic"]}" for niche "{QUEUE_STATE["niche"]}". Language: {lang_label}. Return JSON {{ "video_title": "...", "hashtags": ["#..."], "scenes": [{{ "id": "scene_1", "voice_text": "...", "video_query": "english query", "duration_sec": 5 }}] }}.',
-                "You are an expert TikTok scriptwriter. Return ONLY valid JSON.",
+                f"""Create a 5-6 scene vertical video script AND ready-to-publish social media captions about "{pending["topic"]}" for niche "{QUEUE_STATE["niche"]}". Language: {lang_label}.
+Return JSON:
+{{
+  "video_title": "Short catchy title",
+  "cover_text": "2-5 bold words for thumbnail",
+  "hashtags": ["#tag1", "#tag2"],
+  "tiktok_caption": "Punchy 1-2 line hook + crisp takeaway + comment-bait question/CTA + light emojis (no hashtag spam inside body)",
+  "tiktok_hashtags": ["#... 5-7 relevant TikTok hashtags"],
+  "instagram_caption": "Engaging Reels hook line + 2-3 short bullet takeaways + save/share CTA + tasteful emojis (no hashtags inside body)",
+  "instagram_hashtags": ["#... 8-12 relevant Instagram Reels hashtags"],
+  "pinned_comment": "Short engaging question to pin as the first comment",
+  "scenes": [{{ "id": "scene_1", "voice_text": "...", "video_query": "english query", "duration_sec": 5 }}]
+}}.""",
+                "You are an expert TikTok & Instagram Reels scriptwriter and social media copywriter. Return ONLY valid JSON.",
             )
             sc_data = script_res["parsed"]
+            social = normalize_social_copy(
+                sc_data if isinstance(sc_data, dict) else {},
+                topic=pending["topic"],
+                language=QUEUE_STATE["language"],
+                niche=QUEUE_STATE["niche"],
+            )
             pending["providerUsed"] = script_res["providerUsed"]
             pending["videoTitle"] = sc_data.get("video_title", pending["topic"])
-            pending["hashtags"] = sc_data.get("hashtags", [])
+            pending["hashtags"] = social["hashtags"]
+            pending["tiktokCaption"] = social["tiktok_caption"]
+            pending["tiktokHashtags"] = social["tiktok_hashtags"]
+            pending["instagramCaption"] = social["instagram_caption"]
+            pending["instagramHashtags"] = social["instagram_hashtags"]
+            pending["pinnedComment"] = social["pinned_comment"]
+            pending["coverText"] = social["cover_text"]
 
             scenes_input = [
                 SceneInput(
@@ -1437,17 +1515,49 @@ async def find_trends(req: TrendsRequest):
 
 
 async def build_script(req: ScriptRequest) -> Dict[str, Any]:
-    """Generate a video script. Shared by the HTTP route and the Actions runner."""
+    """Generate a video script plus ready-to-publish TikTok & Instagram captions."""
     lang_label = "Russian (Русский)" if req.language == "ru" else "English"
-    sys_prompt = "You are an expert TikTok & YouTube Shorts scriptwriter. Return ONLY valid JSON."
-    prompt = f"""Create a 5-6 scene vertical video script about "{req.topicTitle}" (context: {req.topicContext}, niche: {req.niche}).
-Spoken voiceover language: {lang_label}.
-Each scene has "id", "voice_text" (10-22 words in {lang_label}), "video_query" (2-4 English keywords for Pexels stock video), "duration_sec" (4-8).
-Return JSON object: {{ "video_title": "...", "hashtags": ["#..."], "scenes": [...] }}."""
+    sys_prompt = (
+        "You are an expert TikTok & Instagram Reels scriptwriter and social media copywriter. "
+        "Return ONLY valid JSON."
+    )
+    prompt = f"""Create a 5-6 scene vertical video script AND ready-to-publish social media captions about "{req.topicTitle}" (context: {req.topicContext}, niche: {req.niche}).
+Spoken voiceover and caption language: {lang_label}.
+
+Rules:
+- Scene 1 MUST be a punchy scroll-stopping hook.
+- Each scene has "id", "voice_text" (10-22 natural spoken words in {lang_label}), "video_query" (2-4 English keywords for Pexels stock video), "duration_sec" (4-8).
+- "tiktok_caption": 1-2 punchy hook lines + crisp value + comment-bait question/CTA + tasteful emojis. Do NOT put hashtags inside the caption body.
+- "tiktok_hashtags": 5-7 targeted TikTok hashtags in {lang_label} (plus 1-2 broad discovery tags like #рек or #fyp).
+- "instagram_caption": engaging hook + 2-3 short bullet takeaways + save/share CTA + tasteful emojis. Do NOT put hashtags inside the caption body.
+- "instagram_hashtags": 8-12 relevant Instagram Reels hashtags (mix of niche + broad).
+- "pinned_comment": short debate/question comment to pin first under the video.
+- "cover_text": 2-5 bold words for the thumbnail/cover.
+
+Return JSON object:
+{{
+  "video_title": "...",
+  "cover_text": "...",
+  "hashtags": ["#..."],
+  "tiktok_caption": "...",
+  "tiktok_hashtags": ["#..."],
+  "instagram_caption": "...",
+  "instagram_hashtags": ["#..."],
+  "pinned_comment": "...",
+  "scenes": [...]
+}}."""
 
     llm_res = await call_llm_router(req.keys, prompt, sys_prompt)
+    parsed = llm_res["parsed"] if isinstance(llm_res["parsed"], dict) else {}
+    social = normalize_social_copy(
+        parsed,
+        topic=req.topicTitle,
+        language=req.language,
+        niche=req.niche,
+    )
+    script = {**parsed, **social}
     return {
-        "script": llm_res["parsed"],
+        "script": script,
         "providerUsed": llm_res["providerUsed"],
         "logs": llm_res["logs"],
     }
@@ -1467,7 +1577,14 @@ async def run_video_pipeline_job(job_id: str, req: RenderVideoRequest):
             job["message"] = msg
 
         out_name = await assemble_mp4_pipeline(
-            job_id, req.voice, req.scenes, req.subtitles, req.musicVolume, req.keys, progress_cb=on_prog
+            job_id,
+            req.voice,
+            req.scenes,
+            req.subtitles,
+            req.musicVolume,
+            req.keys,
+            progress_cb=on_prog,
+            music_mood=req.musicMood,
         )
         job["stage"] = "done"
         job["progress"] = 100
@@ -1506,13 +1623,361 @@ async def get_render_status(job_id: str):
     return job
 
 
+@app.get("/api/music-preview/{mood}")
+async def preview_music(mood: str):
+    norm_mood = normalize_music_mood(mood)
+    if norm_mood == "off":
+        raise HTTPException(status_code=404, detail="Музыка отключена")
+    track = ensure_bg_music_track(ASSETS_DIR, mood=norm_mood)
+    if not track or not track.exists():
+        raise HTTPException(status_code=404, detail="Трек недоступен")
+    media_type = "audio/mpeg" if track.suffix.lower() == ".mp3" else "audio/wav"
+    return FileResponse(path=str(track), filename=track.name, media_type=media_type)
+
+
+async def run_clip_pack_job(
+    job_id: str,
+    zip_path: Path,
+    mode: str,
+    niche: str,
+    language: str,
+    music_volume: float,
+    music_mood: str,
+    voice: str,
+    make_banners: bool,
+    keys: ApiKeysConfig,
+):
+    job = RENDER_JOBS[job_id]
+    pack_root = WORK_DIR / f"pack_{job_id}"
+    extract_dir = pack_root / "in"
+    site_dir = pack_root / "site"
+    videos_dir = site_dir / "videos"
+    captions_dir = site_dir / "captions"
+    banners_dir = site_dir / "banners"
+    videos_dir.mkdir(parents=True, exist_ok=True)
+    captions_dir.mkdir(parents=True, exist_ok=True)
+    banners_dir.mkdir(parents=True, exist_ok=True)
+
+    try:
+        job["stage"] = "extract"
+        job["progress"] = 8
+        job["message"] = "Безопасная распаковка ZIP-архива..."
+        inventory = safe_extract_zip(zip_path, extract_dir)
+        if not inventory.videos:
+            raise RuntimeError("В архиве не найдено видеофайлов (.mp4, .mov, .mkv, .webm)")
+
+        custom_music = inventory.music_files[0] if inventory.music_files else None
+        norm_mood = normalize_music_mood(music_mood)
+        music_path = (
+            ensure_bg_music_track(ASSETS_DIR, mood=norm_mood, custom_path=custom_music)
+            if (music_volume > 0 and norm_mood != "off") or custom_music
+            else None
+        )
+        items_out: List[Dict[str, Any]] = []
+        total = len(inventory.videos)
+        has_keys = bool(
+            get_keys_list(keys.geminiKey, "GEMINI_API_KEY")
+            or get_keys_list(keys.groqKey, "GROQ_API_KEY")
+            or get_keys_list(keys.openrouterKey, "OPENROUTER_API_KEY")
+            or (keys.localGatewayUrl or os.getenv("LOCAL_GATEWAY_URL", "")).strip()
+        )
+
+        if mode == "broll":
+            topic_list = inventory.metadata.get("topics") or []
+            if isinstance(topic_list, str):
+                topic_list = [ln.strip() for ln in topic_list.splitlines() if ln.strip()]
+            if not topic_list:
+                topic_list = [resolve_clip_meta(v, inventory, niche, language)["title"] for v in inventory.videos[:3]]
+            total = max(1, len(topic_list))
+            for idx, topic in enumerate(topic_list, start=1):
+                job["stage"] = "rendering"
+                job["progress"] = 15 + int(70 * (idx - 1) / total)
+                job["message"] = f"Сборка ролика {idx}/{total} с фонами из ZIP..."
+                script_data: Dict[str, Any] = {}
+                provider_used = "offline-template"
+                try:
+                    if not has_keys:
+                        raise RuntimeError("LLM-ключи не заданы")
+                    built = await build_script(
+                        ScriptRequest(topicTitle=str(topic), niche=niche, language=language, keys=keys)
+                    )
+                    script_data = built["script"]
+                    provider_used = built["providerUsed"]
+                except Exception:
+                    script_data = {}
+                social = normalize_social_copy(script_data, topic=str(topic), language=language, niche=niche)
+                raw_scenes = script_data.get("scenes") or [
+                    {"id": "scene_1", "voice_text": str(topic), "video_query": "tech", "duration_sec": 5},
+                    {"id": "scene_2", "voice_text": social["tiktok_caption"].splitlines()[0], "video_query": "code", "duration_sec": 5},
+                ]
+                scene_inputs = [
+                    SceneInput(
+                        id=str(s.get("id") or f"scene_{si+1}"),
+                        voice_text=str(s.get("voice_text") or "").strip() or str(topic),
+                        video_query=str(s.get("video_query") or "technology"),
+                        duration_sec=float(s.get("duration_sec") or 5),
+                    )
+                    for si, s in enumerate(raw_scenes)
+                ]
+                out_mp4 = await assemble_mp4_pipeline(
+                    job_id=f"{job_id}_{idx}",
+                    voice=voice,
+                    scenes=scene_inputs,
+                    subtitles=SubtitleStyle(),
+                    music_volume=music_volume,
+                    keys=keys,
+                    music_mood=norm_mood,
+                    local_bg_videos=inventory.videos,
+                    custom_music_path=custom_music,
+                )
+                slug = f"{idx:02d}-{re.sub(r'[^a-z0-9]+', '-', str(topic).lower()).strip('-')[:40] or 'clip'}"
+                final_mp4 = videos_dir / f"{slug}.mp4"
+                shutil.move(str(OUTPUT_DIR / out_mp4), str(final_mp4))
+                cap_path = captions_dir / f"{slug}.txt"
+                cap_path.write_text(
+                    format_captions_txt(title=str(script_data.get("video_title") or topic), topic=str(topic), social=social, language=language),
+                    encoding="utf-8",
+                )
+                items_out.append({
+                    "id": slug,
+                    "topic": str(topic),
+                    "title": str(script_data.get("video_title") or topic),
+                    "hashtags": social["hashtags"],
+                    "captions": {
+                        "tiktok": social["tiktok_caption"],
+                        "tiktokHashtags": social["tiktok_hashtags"],
+                        "tiktokPost": social["tiktok_post"],
+                        "instagram": social["instagram_caption"],
+                        "instagramHashtags": social["instagram_hashtags"],
+                        "instagramPost": social["instagram_post"],
+                        "pinnedComment": social["pinned_comment"],
+                        "coverText": social["cover_text"],
+                        "file": f"captions/{cap_path.name}",
+                    },
+                    "providerUsed": provider_used,
+                    "video": f"videos/{final_mp4.name}",
+                    "banners": [],
+                    "createdAt": datetime.now(timezone.utc).isoformat(),
+                })
+        else:
+            for idx, vpath in enumerate(inventory.videos, start=1):
+                meta = resolve_clip_meta(vpath, inventory, niche, language)
+                slug = f"{idx:02d}-{re.sub(r'[^a-z0-9]+', '-', vpath.stem.lower()).strip('-')[:40] or 'clip'}"
+                job["stage"] = "rendering"
+                job["progress"] = 15 + int(70 * (idx - 1) / total)
+                job["message"] = f"Обработка клипа {idx}/{total}: {vpath.name}"
+                final_mp4 = videos_dir / f"{slug}.mp4"
+                dur = await asyncio.to_thread(
+                    process_clip_to_vertical,
+                    vpath,
+                    final_mp4,
+                    music_path,
+                    music_volume,
+                )
+
+                script_hint: Dict[str, Any] = dict(meta["entry"]) if isinstance(meta["entry"], dict) else {}
+                script_hint.setdefault("video_title", meta["title"])
+                provider_used = "pack-template"
+                if has_keys and not script_hint.get("tiktok_caption"):
+                    try:
+                        built = await build_script(
+                            ScriptRequest(
+                                topicTitle=meta["topic"],
+                                topicContext=meta["context"],
+                                niche=meta["niche"],
+                                language=meta["language"],
+                                keys=keys,
+                            )
+                        )
+                        script_hint = {**built["script"], **script_hint}
+                        provider_used = built["providerUsed"]
+                    except Exception:
+                        pass
+
+                social = normalize_social_copy(
+                    script_hint,
+                    topic=meta["topic"],
+                    language=meta["language"],
+                    niche=meta["niche"],
+                )
+                cap_path = captions_dir / f"{slug}.txt"
+                cap_path.write_text(
+                    format_captions_txt(title=meta["title"], topic=meta["topic"], social=social, language=meta["language"]),
+                    encoding="utf-8",
+                )
+                banners_out: List[Dict[str, str]] = []
+                if make_banners:
+                    try:
+                        png = await build_banner_png(
+                            BannerRenderPngRequest(
+                                format="1080x1920",
+                                badge="REELS / TIKTOK" if meta["language"] == "en" else "РАЗБОР",
+                                headline=social["cover_text"] or meta["title"][:48],
+                                subheadline=meta["title"][:80],
+                                cta_text="Watch now" if meta["language"] == "en" else "Смотреть",
+                            )
+                        )
+                        b_path = banners_dir / f"{slug}-cover.png"
+                        b_path.write_bytes(png)
+                        banners_out.append({"file": f"banners/{b_path.name}", "headline": social["cover_text"], "angle": "cover"})
+                    except Exception:
+                        pass
+
+                items_out.append({
+                    "id": slug,
+                    "topic": meta["topic"],
+                    "title": meta["title"],
+                    "durationSec": round(dur, 1),
+                    "hashtags": social["hashtags"],
+                    "captions": {
+                        "tiktok": social["tiktok_caption"],
+                        "tiktokHashtags": social["tiktok_hashtags"],
+                        "tiktokPost": social["tiktok_post"],
+                        "instagram": social["instagram_caption"],
+                        "instagramHashtags": social["instagram_hashtags"],
+                        "instagramPost": social["instagram_post"],
+                        "pinnedComment": social["pinned_comment"],
+                        "coverText": social["cover_text"],
+                        "file": f"captions/{cap_path.name}",
+                    },
+                    "providerUsed": provider_used,
+                    "video": f"videos/{final_mp4.name}",
+                    "banners": banners_out,
+                    "createdAt": datetime.now(timezone.utc).isoformat(),
+                })
+
+        manifest = {
+            "runId": f"pack-{job_id}",
+            "generatedAt": datetime.now(timezone.utc).isoformat(),
+            "mode": mode,
+            "language": language,
+            "niche": niche,
+            "musicMood": norm_mood,
+            "musicVolume": music_volume,
+            "customMusic": custom_music.name if custom_music else None,
+            "items": items_out,
+            "skipped": inventory.skipped[:30],
+        }
+        (site_dir / "manifest.json").write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+
+        job["stage"] = "zipping"
+        job["progress"] = 92
+        job["message"] = "Упаковка готовых роликов и описаний в ZIP..."
+        out_zip_name = f"contentforge_pack_{job_id}.zip"
+        out_zip_path = OUTPUT_DIR / out_zip_name
+        await asyncio.to_thread(build_output_zip, site_dir, out_zip_path)
+
+        job["stage"] = "done"
+        job["progress"] = 100
+        job["message"] = f"Готово! Обработано роликов: {len(items_out)}"
+        job["outputUrl"] = f"/api/download/{out_zip_name}"
+        job["filename"] = out_zip_name
+        job["items"] = items_out
+        job["skipped"] = inventory.skipped[:20]
+        emit_log("success", "Clip Pack", f"[{job_id}] Готов архив: {out_zip_name} ({len(items_out)} шт.)")
+    except Exception as exc:
+        job["stage"] = "error"
+        job["message"] = f"Ошибка обработки пака: {exc}"
+        emit_log("error", "Clip Pack", f"[{job_id}] Ошибка: {exc}")
+    finally:
+        try:
+            zip_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+
+@app.post("/api/process-clip-pack")
+async def process_clip_pack(
+    file: UploadFile = File(...),
+    mode: str = Form("clips"),
+    niche: str = Form("Технологии и AI"),
+    language: str = Form("ru"),
+    musicVolume: float = Form(0.10),
+    musicMood: str = Form("ambient"),
+    voice: str = Form("ru-RU-DmitryNeural"),
+    makeBanners: bool = Form(True),
+    keysJson: str = Form("{}"),
+):
+    filename = (file.filename or "").lower()
+    if not filename.endswith(".zip"):
+        raise HTTPException(status_code=400, detail="Загрузите файл в формате .zip")
+
+    job_id = uuid.uuid4().hex[:10]
+    upload_path = WORK_DIR / f"upload_{job_id}.zip"
+    max_upload = 1024 * 1024 * 1024  # 1 GB upload cap
+    written = 0
+    try:
+        with open(upload_path, "wb") as dst:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                written += len(chunk)
+                if written > max_upload:
+                    raise HTTPException(status_code=413, detail="Архив превышает лимит 1 ГБ")
+                dst.write(chunk)
+    except HTTPException:
+        upload_path.unlink(missing_ok=True)
+        raise
+
+    try:
+        keys = ApiKeysConfig(**(json.loads(keysJson) if keysJson else {}))
+    except Exception:
+        keys = ApiKeysConfig()
+
+    safe_mode = "broll" if mode == "broll" else "clips"
+    safe_lang = "en" if language == "en" else "ru"
+    safe_vol = max(0.0, min(1.0, float(musicVolume)))
+    safe_mood = normalize_music_mood(musicMood)
+
+    RENDER_JOBS[job_id] = {
+        "jobId": job_id,
+        "stage": "queued",
+        "progress": 2,
+        "message": "Архив принят, запускаю обработку...",
+        "outputUrl": None,
+        "filename": None,
+        "items": [],
+    }
+    asyncio.create_task(
+        run_clip_pack_job(
+            job_id=job_id,
+            zip_path=upload_path,
+            mode=safe_mode,
+            niche=niche,
+            language=safe_lang,
+            music_volume=safe_vol,
+            music_mood=safe_mood,
+            voice=voice,
+            make_banners=bool(makeBanners),
+            keys=keys,
+        )
+    )
+    return {"jobId": job_id}
+
+
 @app.get("/api/download/{filename}")
 async def download_output(filename: str):
     safe_name = os.path.basename(filename)
     file_path = OUTPUT_DIR / safe_name
     if not file_path.exists():
         raise HTTPException(status_code=404, detail="Файл не найден")
-    return FileResponse(path=str(file_path), filename=safe_name, media_type="video/mp4")
+    ext = file_path.suffix.lower()
+    mime_map = {
+        ".mp4": "video/mp4",
+        ".zip": "application/zip",
+        ".png": "image/png",
+        ".txt": "text/plain; charset=utf-8",
+        ".wav": "audio/wav",
+        ".mp3": "audio/mpeg",
+    }
+    return FileResponse(
+        path=str(file_path),
+        filename=safe_name,
+        media_type=mime_map.get(ext, "application/octet-stream"),
+    )
 
 
 async def build_banner_concepts(req: BannerGenerateRequest) -> Dict[str, Any]:

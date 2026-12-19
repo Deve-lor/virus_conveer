@@ -1,4 +1,4 @@
-import { BannerConcept, SubtitleConfig, TikTokScene } from "../types";
+import { BannerConcept, MusicMood, SubtitleConfig, TikTokScene } from "../types";
 
 function wrapText(
   ctx: CanvasRenderingContext2D,
@@ -209,7 +209,8 @@ export async function assembleVideoInBrowser(
   scenes: TikTokScene[],
   subtitles: SubtitleConfig,
   musicVolume: number,
-  onProgress: (p: VideoAssemblyProgress) => void
+  onProgress: (p: VideoAssemblyProgress) => void,
+  musicMood: MusicMood = "ambient"
 ): Promise<{ blobUrl: string; filename: string; mimeType: string }> {
   const width = 720;
   const height = 1280;
@@ -292,18 +293,65 @@ export async function assembleVideoInBrowser(
     message: "Рендеринг 9:16 ролика и сведение аудио...",
   });
 
-  // Schedule subtle ambient synth pad if musicVolume > 0
-  let ambientOsc: OscillatorNode | null = null;
-  let ambientGain: GainNode | null = null;
-  if (musicVolume > 0) {
-    ambientOsc = audioCtx.createOscillator();
-    ambientGain = audioCtx.createGain();
-    ambientOsc.type = "sine";
-    ambientOsc.frequency.value = 110; // warm low A2 pad
-    ambientGain.gain.value = Math.min(0.08, musicVolume * 0.08);
-    ambientOsc.connect(ambientGain);
-    ambientGain.connect(dest);
-    ambientOsc.start();
+  // Schedule quiet royalty-free chord bed if musicVolume > 0 and mood !== "off"
+  const activeNodes: OscillatorNode[] = [];
+  if (musicVolume > 0 && musicMood !== "off") {
+    const chordsByMood: Record<Exclude<MusicMood, "off">, number[][]> = {
+      ambient: [
+        [110.0, 164.81, 196.0, 261.63],
+        [87.31, 130.81, 164.81, 220.0],
+        [130.81, 164.81, 196.0, 246.94],
+        [98.0, 146.83, 196.0, 220.0],
+      ],
+      lofi: [
+        [146.83, 174.61, 220.0, 261.63],
+        [98.0, 146.83, 174.61, 246.94],
+        [130.81, 164.81, 196.0, 246.94],
+        [110.0, 164.81, 196.0, 246.94],
+      ],
+      pulse: [
+        [82.41, 123.47, 164.81, 196.0],
+        [130.81, 164.81, 196.0, 246.94],
+        [98.0, 146.83, 196.0, 246.94],
+        [146.83, 185.0, 220.0, 246.94],
+      ],
+    };
+    const chords = chordsByMood[musicMood] || chordsByMood.ambient;
+    const totalEst = Math.max(
+      4,
+      preparedScenes.reduce((acc, s) => acc + s.durationSec, 0) + 1.5
+    );
+    const chordLen = musicMood === "pulse" ? 3.5 : musicMood === "lofi" ? 4.5 : 4.0;
+    const lowpass = audioCtx.createBiquadFilter();
+    lowpass.type = "lowpass";
+    lowpass.frequency.value = musicMood === "lofi" ? 950 : musicMood === "ambient" ? 1300 : 1800;
+    const masterGain = audioCtx.createGain();
+    masterGain.gain.value = Math.min(0.09, musicVolume * 0.14);
+    lowpass.connect(masterGain);
+    masterGain.connect(dest);
+
+    const t0 = audioCtx.currentTime;
+    for (let t = 0, idx = 0; t < totalEst; t += chordLen, idx++) {
+      const chord = chords[idx % chords.length];
+      chord.forEach((freq, fIdx) => {
+        const osc = audioCtx.createOscillator();
+        const noteGain = audioCtx.createGain();
+        osc.type = fIdx === 0 ? "triangle" : "sine";
+        osc.frequency.value = freq;
+        const startAt = t0 + t;
+        const endAt = Math.min(t0 + totalEst, startAt + chordLen + 0.2);
+        const peak = fIdx === 0 ? 0.36 : 0.22;
+        noteGain.gain.setValueAtTime(0.0001, startAt);
+        noteGain.gain.linearRampToValueAtTime(peak, startAt + 0.45);
+        noteGain.gain.setValueAtTime(peak, Math.max(startAt + 0.5, endAt - 0.55));
+        noteGain.gain.exponentialRampToValueAtTime(0.0001, endAt);
+        osc.connect(noteGain);
+        noteGain.connect(lowpass);
+        osc.start(startAt);
+        osc.stop(endAt + 0.05);
+        activeNodes.push(osc);
+      });
+    }
   }
 
   const canvasStream = canvas.captureStream(30);
@@ -444,11 +492,11 @@ export async function assembleVideoInBrowser(
     });
   }
 
-  if (ambientOsc) {
+  for (const osc of activeNodes) {
     try {
-      ambientOsc.stop();
+      osc.stop();
     } catch {
-      // ignore
+      // ignore already stopped
     }
   }
   recorder.stop();

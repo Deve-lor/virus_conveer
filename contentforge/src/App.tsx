@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  Archive,
   Clapperboard,
   Layers,
   LayoutTemplate,
@@ -19,9 +20,11 @@ import {
   TrendTopic,
 } from "./types";
 import { apiRequest, loadApiConfig, saveApiConfig } from "./utils/api";
+import { buildFallbackSocialCaptions } from "./utils/socialCopy";
 import { ApiRouterTab } from "./components/ApiRouterTab";
 import { TrendRadarTab } from "./components/TrendRadarTab";
 import { TikTokGeneratorTab } from "./components/TikTokGeneratorTab";
+import { ClipPackTab } from "./components/ClipPackTab";
 import { BannerGeneratorTab } from "./components/BannerGeneratorTab";
 import { QueuePipelineTab } from "./components/QueuePipelineTab";
 import { LogConsoleDrawer } from "./components/LogConsoleDrawer";
@@ -34,6 +37,7 @@ const NAV_ITEMS: Array<{
   { id: "router", label: "Free LLM API Hub & Ключи", icon: Settings2 },
   { id: "trends", label: "Радар трендов", icon: Radar },
   { id: "tiktok", label: "Генератор TikTok", icon: Clapperboard },
+  { id: "packs", label: "ZIP-паки нарезки", icon: Archive },
   { id: "banners", label: "Генератор баннеров", icon: LayoutTemplate },
   { id: "queue", label: "Очередь и Конвейер", icon: Layers },
 ];
@@ -44,7 +48,8 @@ const INITIAL_PROJECT: TikTokProject = {
   videoTitle: "Как запустить контент-завод на бесплатных LLM за 5 минут",
   hashtags: ["#нейросети", "#контентзавод", "#автоматизация", "#shorts", "#ai"],
   voice: "ru-RU-DmitryNeural",
-  musicVolume: 0.2,
+  musicVolume: 0.1,
+  musicMood: "ambient",
   subtitles: {
     fontSize: 58,
     textColor: "#FFFFFF",
@@ -89,6 +94,7 @@ const INITIAL_PROJECT: TikTokProject = {
     },
   ],
 };
+INITIAL_PROJECT.social = buildFallbackSocialCaptions(INITIAL_PROJECT, "ru");
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<TabId>("router");
@@ -160,13 +166,31 @@ export default function App() {
   };
 
   const handleOpenQueueItemInTikTok = (item: QueueItem) => {
-    setTiktokProject((prev) => ({
-      ...prev,
-      topicTitle: item.topic,
-      videoTitle: item.videoTitle || item.topic,
-      hashtags: item.hashtags || prev.hashtags,
-      scenes: item.scenes && item.scenes.length > 0 ? item.scenes : prev.scenes,
-    }));
+    setTiktokProject((prev) => {
+      const next: TikTokProject = {
+        ...prev,
+        topicTitle: item.topic,
+        videoTitle: item.videoTitle || item.topic,
+        hashtags: item.hashtags || prev.hashtags,
+        scenes: item.scenes && item.scenes.length > 0 ? item.scenes : prev.scenes,
+      };
+      const fallback = buildFallbackSocialCaptions(next, selectedLang);
+      next.social = {
+        tiktokCaption: item.tiktokCaption || fallback.tiktokCaption,
+        tiktokHashtags:
+          item.tiktokHashtags && item.tiktokHashtags.length > 0
+            ? item.tiktokHashtags
+            : fallback.tiktokHashtags,
+        instagramCaption: item.instagramCaption || fallback.instagramCaption,
+        instagramHashtags:
+          item.instagramHashtags && item.instagramHashtags.length > 0
+            ? item.instagramHashtags
+            : fallback.instagramHashtags,
+        pinnedComment: item.pinnedComment || fallback.pinnedComment,
+        coverText: item.coverText || fallback.coverText,
+      };
+      return next;
+    });
     setActiveTab("tiktok");
   };
 
@@ -380,6 +404,15 @@ export default function App() {
                 language={selectedLang}
                 niche={selectedNiche}
                 onChange={setTiktokProject}
+                onLogs={appendLogs}
+              />
+            )}
+            {activeTab === "packs" && (
+              <ClipPackTab
+                config={apiConfig}
+                defaultLanguage={selectedLang}
+                defaultNiche={selectedNiche}
+                defaultVoice={tiktokProject.voice}
                 onLogs={appendLogs}
               />
             )}

@@ -13,9 +13,15 @@ import {
   Volume2,
   Wand2,
 } from "lucide-react";
-import { ApiKeysConfig, LogEntry, TikTokProject, TikTokScene } from "../types";
+import { ApiKeysConfig, LogEntry, MusicMood, SocialCaptions, TikTokProject, TikTokScene } from "../types";
 import { apiRequest, getApiBaseUrl } from "../utils/api";
 import { assembleVideoInBrowser } from "../utils/canvasExporter";
+import {
+  buildFallbackSocialCaptions,
+  formatAllCaptionsTxt,
+  formatPostText,
+  normalizeHashtags,
+} from "../utils/socialCopy";
 
 interface TikTokGeneratorTabProps {
   config: ApiKeysConfig;
@@ -50,7 +56,8 @@ export const TikTokGeneratorTab: React.FC<TikTokGeneratorTabProps> = ({
   const [stageMessage, setStageMessage] = useState("");
   const [outputVideoUrl, setOutputVideoUrl] = useState<string | null>(null);
   const [outputFilename, setOutputFilename] = useState("tiktok_video.mp4");
-  const [copiedMeta, setCopiedMeta] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [socialTab, setSocialTab] = useState<"tiktok" | "instagram" | "pinned">("tiktok");
 
   // Interactive 9:16 live preview state
   const [activeSceneIdx, setActiveSceneIdx] = useState(0);
@@ -85,6 +92,12 @@ export const TikTokGeneratorTab: React.FC<TikTokGeneratorTabProps> = ({
         script: {
           video_title?: string;
           hashtags?: string[];
+          tiktok_caption?: string;
+          tiktok_hashtags?: string[];
+          instagram_caption?: string;
+          instagram_hashtags?: string[];
+          pinned_comment?: string;
+          cover_text?: string;
           scenes?: TikTokScene[];
         };
         providerUsed: string;
@@ -107,11 +120,38 @@ export const TikTokGeneratorTab: React.FC<TikTokGeneratorTabProps> = ({
         video_query: s.video_query || "technology dark abstract",
         duration_sec: Number(s.duration_sec) || 5,
       }));
+      const nextVideoTitle = res.script?.video_title || project.topicTitle;
+      const nextHashtags = Array.isArray(res.script?.hashtags) ? res.script.hashtags : [];
+      const fallbackSocial = buildFallbackSocialCaptions(
+        {
+          topicTitle: project.topicTitle,
+          videoTitle: nextVideoTitle,
+          hashtags: nextHashtags,
+          scenes,
+        },
+        language
+      );
+      const nextSocial: SocialCaptions = {
+        tiktokCaption: res.script?.tiktok_caption?.trim() || fallbackSocial.tiktokCaption,
+        tiktokHashtags:
+          Array.isArray(res.script?.tiktok_hashtags) && res.script.tiktok_hashtags.length > 0
+            ? res.script.tiktok_hashtags
+            : fallbackSocial.tiktokHashtags,
+        instagramCaption:
+          res.script?.instagram_caption?.trim() || fallbackSocial.instagramCaption,
+        instagramHashtags:
+          Array.isArray(res.script?.instagram_hashtags) && res.script.instagram_hashtags.length > 0
+            ? res.script.instagram_hashtags
+            : fallbackSocial.instagramHashtags,
+        pinnedComment: res.script?.pinned_comment?.trim() || fallbackSocial.pinnedComment,
+        coverText: res.script?.cover_text?.trim() || fallbackSocial.coverText,
+      };
 
       onChange({
         ...project,
-        videoTitle: res.script?.video_title || project.topicTitle,
-        hashtags: Array.isArray(res.script?.hashtags) ? res.script.hashtags : [],
+        videoTitle: nextVideoTitle,
+        hashtags: nextHashtags,
+        social: nextSocial,
         scenes,
       });
       setActiveSceneIdx(0);
@@ -201,6 +241,7 @@ export const TikTokGeneratorTab: React.FC<TikTokGeneratorTabProps> = ({
               scenes: project.scenes,
               subtitles: project.subtitles,
               musicVolume: project.musicVolume,
+              musicMood: project.musicMood || "ambient",
               keys: config,
             }),
           }
@@ -334,7 +375,8 @@ export const TikTokGeneratorTab: React.FC<TikTokGeneratorTabProps> = ({
           setStage(p.stage);
           setProgress(p.progress);
           setStageMessage(p.message);
-        }
+        },
+        project.musicMood || "ambient"
       );
 
       setOutputVideoUrl(assembled.blobUrl);
@@ -388,12 +430,50 @@ export const TikTokGeneratorTab: React.FC<TikTokGeneratorTabProps> = ({
     }
   };
 
-  const copyCaption = async () => {
-    const text = `${project.videoTitle}\n\n${project.hashtags.join(" ")}`.trim();
-    await navigator.clipboard.writeText(text).catch(() => {});
-    setCopiedMeta(true);
-    setTimeout(() => setCopiedMeta(false), 2000);
+  const social: SocialCaptions =
+    project.social || buildFallbackSocialCaptions(project, language);
+
+  const updateSocial = (patch: Partial<SocialCaptions>) => {
+    onChange({
+      ...project,
+      social: { ...social, ...patch },
+    });
   };
+
+  const regenerateLocalCaptions = () => {
+    onChange({
+      ...project,
+      social: buildFallbackSocialCaptions(project, language),
+    });
+  };
+
+  const copyTextWithFeedback = async (key: string, text: string) => {
+    await navigator.clipboard.writeText(text).catch(() => {});
+    setCopiedKey(key);
+    setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 1800);
+  };
+
+  const copyCurrentPost = () => {
+    if (socialTab === "tiktok") {
+      return copyTextWithFeedback(
+        "tiktok",
+        formatPostText(social.tiktokCaption, social.tiktokHashtags, false)
+      );
+    }
+    if (socialTab === "instagram") {
+      return copyTextWithFeedback(
+        "instagram",
+        formatPostText(social.instagramCaption, social.instagramHashtags, true)
+      );
+    }
+    return copyTextWithFeedback("pinned", social.pinnedComment.trim());
+  };
+
+  const copyAllSocial = () =>
+    copyTextWithFeedback(
+      "all",
+      formatAllCaptionsTxt(project.videoTitle || project.topicTitle, social, language)
+    );
 
   const activeStageIndex = STAGES.findIndex((s) => s.id === stage);
 
@@ -500,17 +580,33 @@ export const TikTokGeneratorTab: React.FC<TikTokGeneratorTabProps> = ({
                 <div className="flex items-center justify-between text-xs font-medium text-slate-300">
                   <span className="inline-flex items-center gap-1.5">
                     <Volume2 className="w-3.5 h-3.5 text-slate-400" />
-                    Громкость фоновой музыки
+                    Фоновая музыка (тихо)
                   </span>
                   <span className="font-mono text-slate-400 tabular-nums">
-                    {Math.round(project.musicVolume * 100)}%
+                    {project.musicMood === "off" ? "выкл." : `${Math.round(project.musicVolume * 100)}%`}
                   </span>
                 </div>
+                <select
+                  value={project.musicMood || "ambient"}
+                  onChange={(e) =>
+                    onChange({
+                      ...project,
+                      musicMood: e.target.value as MusicMood,
+                    })
+                  }
+                  className="w-full px-2.5 py-1.5 text-xs bg-[#0B0F17] border border-slate-800 rounded-lg text-slate-100 focus:outline-none focus:border-indigo-500"
+                >
+                  <option value="ambient">Спокойный Ambient</option>
+                  <option value="lofi">Тёплый Lo-Fi</option>
+                  <option value="pulse">Лёгкий Tech Pulse</option>
+                  <option value="off">Без музыки</option>
+                </select>
                 <input
                   type="range"
                   min={0}
-                  max={1}
-                  step={0.05}
+                  max={0.4}
+                  step={0.01}
+                  disabled={project.musicMood === "off"}
                   value={project.musicVolume}
                   onChange={(e) =>
                     onChange({
@@ -518,7 +614,7 @@ export const TikTokGeneratorTab: React.FC<TikTokGeneratorTabProps> = ({
                       musicVolume: parseFloat(e.target.value),
                     })
                   }
-                  className="w-full accent-indigo-500 cursor-pointer mt-2"
+                  className="w-full accent-indigo-500 cursor-pointer disabled:opacity-40"
                 />
               </div>
             </div>
@@ -877,38 +973,191 @@ export const TikTokGeneratorTab: React.FC<TikTokGeneratorTabProps> = ({
             )}
           </div>
 
-          {/* Viral Title & Hashtags Block */}
+          {/* Social Captions & Hashtags Block (TikTok + Instagram Reels) */}
           <div className="bg-[#111827] border border-slate-800/90 rounded-xl p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-slate-200">
-                Заголовок и хэштеги для публикации
+                Посты для публикации
               </span>
-              <button
-                type="button"
-                onClick={copyCaption}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-slate-200 bg-slate-800 hover:bg-slate-700 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                {copiedMeta ? (
-                  <>
-                    <Check className="w-3.5 h-3.5 text-emerald-400" />
-                    Скопировано
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-3.5 h-3.5" />
-                    Скопировать
-                  </>
-                )}
-              </button>
-            </div>
-            <div className="bg-[#0B0F17] border border-slate-800 rounded-lg p-3 space-y-2 text-xs">
-              <div className="font-medium text-slate-100">
-                {project.videoTitle || project.topicTitle}
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={regenerateLocalCaptions}
+                  title="Пересобрать описания из сценария"
+                  className="inline-flex items-center justify-center p-1.5 text-slate-400 hover:text-slate-100 bg-slate-800/80 hover:bg-slate-700 rounded-md transition-colors cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={copyAllSocial}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-200 bg-slate-800 hover:bg-slate-700 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {copiedKey === "all" ? (
+                    <>
+                      <Check className="w-3 h-3 text-emerald-400" />
+                      Всё скопировано
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3 h-3" />
+                      Всё (.txt)
+                    </>
+                  )}
+                </button>
               </div>
-              <div className="text-indigo-400 font-mono break-words">
-                {project.hashtags.join(" ")}
-              </div>
             </div>
+
+            <div className="grid grid-cols-3 gap-1.5">
+              {(
+                [
+                  { id: "tiktok", label: "TikTok" },
+                  { id: "instagram", label: "Instagram" },
+                  { id: "pinned", label: "Закреп" },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setSocialTab(tab.id)}
+                  className={`py-1.5 px-2 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                    socialTab === tab.id
+                      ? "bg-indigo-600/20 border-indigo-500/70 text-indigo-200"
+                      : "bg-[#0B0F17] border-slate-800 text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="space-y-1">
+              <label className="block text-[11px] text-slate-400">
+                Текст на обложку
+              </label>
+              <input
+                type="text"
+                value={social.coverText}
+                onChange={(e) => updateSocial({ coverText: e.target.value })}
+                className="w-full px-3 py-1.5 text-xs font-semibold uppercase tracking-wide bg-[#0B0F17] border border-slate-800 rounded-lg text-amber-300 focus:outline-none focus:border-indigo-500"
+              />
+            </div>
+
+            {socialTab === "tiktok" && (
+              <div className="space-y-2.5">
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px] text-slate-400">
+                    <span>Описание для TikTok</span>
+                    <span className="font-mono tabular-nums">
+                      {social.tiktokCaption.length} симв.
+                    </span>
+                  </div>
+                  <textarea
+                    rows={4}
+                    value={social.tiktokCaption}
+                    onChange={(e) =>
+                      updateSocial({ tiktokCaption: e.target.value })
+                    }
+                    className="w-full px-3 py-2 text-xs bg-[#0B0F17] border border-slate-800 rounded-lg text-slate-100 focus:outline-none focus:border-indigo-500 resize-y leading-relaxed"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px] text-slate-400">
+                    <span>Хэштеги TikTok</span>
+                    <span className="font-mono tabular-nums">
+                      {social.tiktokHashtags.length} шт.
+                    </span>
+                  </div>
+                  <input
+                    type="text"
+                    value={social.tiktokHashtags.join(" ")}
+                    onChange={(e) =>
+                      updateSocial({
+                        tiktokHashtags: normalizeHashtags(e.target.value, [], 15),
+                      })
+                    }
+                    className="w-full px-3 py-1.5 text-xs font-mono bg-[#0B0F17] border border-slate-800 rounded-lg text-indigo-300 focus:outline-none focus:border-indigo-500"
+                  />
+                </div>
+              </div>
+            )}
+
+            {socialTab === "instagram" && (
+              <div className="space-y-2.5">
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px] text-slate-400">
+                    <span>Описание для Instagram Reels</span>
+                    <span className="font-mono tabular-nums">
+                      {social.instagramCaption.length} симв.
+                    </span>
+                  </div>
+                  <textarea
+                    rows={6}
+                    value={social.instagramCaption}
+                    onChange={(e) =>
+                      updateSocial({ instagramCaption: e.target.value })
+                    }
+                    className="w-full px-3 py-2 text-xs bg-[#0B0F17] border border-slate-800 rounded-lg text-slate-100 focus:outline-none focus:border-indigo-500 resize-y leading-relaxed"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px] text-slate-400">
+                    <span>Хэштеги Instagram</span>
+                    <span className="font-mono tabular-nums">
+                      {social.instagramHashtags.length} шт.
+                    </span>
+                  </div>
+                  <input
+                    type="text"
+                    value={social.instagramHashtags.join(" ")}
+                    onChange={(e) =>
+                      updateSocial({
+                        instagramHashtags: normalizeHashtags(e.target.value, [], 20),
+                      })
+                    }
+                    className="w-full px-3 py-1.5 text-xs font-mono bg-[#0B0F17] border border-slate-800 rounded-lg text-indigo-300 focus:outline-none focus:border-indigo-500"
+                  />
+                </div>
+              </div>
+            )}
+
+            {socialTab === "pinned" && (
+              <div className="space-y-1">
+                <label className="block text-[11px] text-slate-400">
+                  Закреплённый комментарий (поднимает вовлечённость)
+                </label>
+                <textarea
+                  rows={3}
+                  value={social.pinnedComment}
+                  onChange={(e) =>
+                    updateSocial({ pinnedComment: e.target.value })
+                  }
+                  className="w-full px-3 py-2 text-xs bg-[#0B0F17] border border-slate-800 rounded-lg text-slate-100 focus:outline-none focus:border-indigo-500 resize-y leading-relaxed"
+                />
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={copyCurrentPost}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg transition-colors cursor-pointer"
+            >
+              {copiedKey === socialTab ? (
+                <>
+                  <Check className="w-3.5 h-3.5" />
+                  Скопировано!
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5" />
+                  {socialTab === "tiktok"
+                    ? "Скопировать пост для TikTok"
+                    : socialTab === "instagram"
+                    ? "Скопировать пост для Instagram"
+                    : "Скопировать коммент"}
+                </>
+              )}
+            </button>
           </div>
         </div>
       </div>

@@ -45,6 +45,34 @@ on:
         required: false
         default: false
         type: boolean
+      music_mood:
+        description: "Фоновая музыка без авторских прав"
+        required: false
+        default: "ambient"
+        type: choice
+        options:
+          - ambient
+          - lofi
+          - pulse
+          - "off"
+      music_volume:
+        description: "Громкость фоновой музыки (0.0–0.4, по умолч. 0.10)"
+        required: false
+        default: "0.10"
+        type: string
+      clip_pack_zip:
+        description: "Путь в репо или https-ссылка на ZIP-архив с нарезками (необязательно)"
+        required: false
+        default: ""
+        type: string
+      zip_mode:
+        description: "Режим ZIP-пака: clips (готовые клипы) или broll (фоны для сценариев)"
+        required: false
+        default: "clips"
+        type: choice
+        options:
+          - clips
+          - broll
   schedule:
     # Ежедневно в 07:00 UTC. GitHub отключает cron после 60 дней без активности в репозитории.
     - cron: "0 7 * * *"
@@ -104,12 +132,25 @@ jobs:
           INPUT_LANGUAGE: ${{ github.event.inputs.language || 'ru' }}
           INPUT_NICHE: ${{ github.event.inputs.niche || 'Технологии и AI' }}
           INPUT_MAKE_BANNERS: ${{ github.event.inputs.make_banners || 'true' }}
+          INPUT_MUSIC_MOOD: ${{ github.event.inputs.music_mood || 'ambient' }}
+          INPUT_MUSIC_VOLUME: ${{ github.event.inputs.music_volume || '0.10' }}
+          INPUT_ZIP_PACK: ${{ github.event.inputs.clip_pack_zip }}
+          INPUT_ZIP_MODE: ${{ github.event.inputs.zip_mode || 'clips' }}
           PYTHONUNBUFFERED: "1"
         run: |
           set -euo pipefail
-          ARGS=(--count "$INPUT_COUNT" --language "$INPUT_LANGUAGE" --niche "$INPUT_NICHE")
+          ARGS=(
+            --count "$INPUT_COUNT"
+            --language "$INPUT_LANGUAGE"
+            --niche "$INPUT_NICHE"
+            --music-mood "$INPUT_MUSIC_MOOD"
+            --music-volume "$INPUT_MUSIC_VOLUME"
+          )
           if [ -n "$INPUT_TOPIC" ]; then
             ARGS+=(--topic "$INPUT_TOPIC")
+          fi
+          if [ -n "$INPUT_ZIP_PACK" ]; then
+            ARGS+=(--zip-pack "$INPUT_ZIP_PACK" --zip-mode "$INPUT_ZIP_MODE")
           fi
           if [ "$INPUT_MAKE_BANNERS" = "false" ]; then
             ARGS+=(--no-banners)
@@ -142,6 +183,7 @@ jobs:
           files: |
             contentforge/dist_content/*/site/videos/*.mp4
             contentforge/dist_content/*/site/banners/*.png
+            contentforge/dist_content/*/site/captions/*.txt
             contentforge/dist_content/*/site/manifest.json
           fail_on_unmatched_files: false
 

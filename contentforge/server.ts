@@ -50,6 +50,12 @@ interface QueueItem {
   providerUsed?: string;
   videoTitle?: string;
   hashtags?: string[];
+  tiktokCaption?: string;
+  tiktokHashtags?: string[];
+  instagramCaption?: string;
+  instagramHashtags?: string[];
+  pinnedComment?: string;
+  coverText?: string;
   scenes?: QueueScene[];
   error?: string;
 }
@@ -923,6 +929,145 @@ function saveQueueState() {
   }
 }
 
+function normalizeServerHashtags(
+  raw: unknown,
+  fallback: string[],
+  maxCount: number
+): string[] {
+  const parts: string[] = [];
+  if (typeof raw === "string") {
+    parts.push(...raw.split(/[\s,;]+/));
+  } else if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (typeof item === "string") parts.push(...item.split(/[\s,;]+/));
+    }
+  }
+  parts.push(...fallback);
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of parts) {
+    const cleaned = String(item || "")
+      .replace(/^#+/, "")
+      .replace(/[^0-9A-Za-zА-Яа-яЁё_]+/g, "");
+    if (cleaned.length < 2) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(`#${cleaned.slice(0, 32)}`);
+    if (out.length >= maxCount) break;
+  }
+  return out;
+}
+
+function stripTrailingServerHashtags(raw: string): string {
+  const lines = raw.trim().split(/\r?\n/);
+  while (lines.length > 0) {
+    const last = lines[lines.length - 1].trim();
+    if (!last) {
+      lines.pop();
+      continue;
+    }
+    const tokens = last.split(/\s+/);
+    if (tokens.length > 0 && tokens.every((t) => t.startsWith("#"))) {
+      lines.pop();
+      continue;
+    }
+    break;
+  }
+  return lines.join("\n").trim();
+}
+
+function normalizeServerSocialCopy(
+  script: Record<string, unknown>,
+  topicTitle: string,
+  language: "ru" | "en"
+) {
+  const title = String(script.video_title || topicTitle || "").trim();
+  const scenes = Array.isArray(script.scenes) ? (script.scenes as QueueScene[]) : [];
+  const bullets = scenes
+    .map((s) => String(s?.voice_text || "").trim())
+    .filter(Boolean)
+    .slice(0, 3);
+  const baseTags = normalizeServerHashtags(script.hashtags, [], 10);
+  const isEn = language === "en";
+
+  const defaultTt = isEn
+    ? ["#fyp", "#viral", "#tech", "#ai", "#trending"]
+    : ["#рек", "#рекомендации", "#нейросети", "#технологии", "#ai"];
+  const defaultIg = isEn
+    ? ["#reels", "#instagramreels", "#tech", "#ai", "#tips", "#trending", "#contentcreator", "#explore"]
+    : ["#reels", "#рилс", "#нейросети", "#технологии", "#тренды", "#полезно", "#контент", "#идеи"];
+
+  const tiktokHashtags = normalizeServerHashtags(
+    script.tiktok_hashtags || baseTags,
+    [...baseTags, ...defaultTt],
+    8
+  );
+  const instagramHashtags = normalizeServerHashtags(
+    script.instagram_hashtags || baseTags,
+    [...baseTags, ...defaultIg],
+    12
+  );
+  const mergedHashtags = normalizeServerHashtags(
+    [...baseTags, ...tiktokHashtags],
+    defaultTt,
+    10
+  );
+
+  const rawTt = stripTrailingServerHashtags(String(script.tiktok_caption || ""));
+  const rawIg = stripTrailingServerHashtags(String(script.instagram_caption || ""));
+  const rawPinned = String(script.pinned_comment || "").trim();
+  const rawCover = String(script.cover_text || "").trim();
+
+  const fallbackTt = isEn
+    ? `🔥 ${title}\n${bullets[1] || bullets[0] || "A quick 30-second breakdown."}\nWould you try this? Drop a comment below 👇`
+    : `🔥 ${title}\n${bullets[1] || bullets[0] || "Короткий разбор без воды — сохраняй, чтобы не потерять."}\nА ты бы попробовал? Напиши в комментах 👇`;
+
+  const fallbackIg = isEn
+    ? [
+        `🔥 ${title}`,
+        "",
+        ...(bullets.length ? ["What's inside:", ...bullets.map((b) => `— ${b}`)] : ["Key takeaway in 30 seconds."]),
+        "",
+        "💾 Save this post and share it with a friend.\nWhat's your take? Drop it below 👇",
+      ].join("\n")
+    : [
+        `🔥 ${title}`,
+        "",
+        ...(bullets.length ? ["Коротко, что внутри:", ...bullets.map((b) => `— ${b}`)] : ["Главное по теме за 30 секунд."]),
+        "",
+        "💾 Сохрани пост и отправь другу.\nКак думаешь, сработает? Пиши ниже 👇",
+      ].join("\n");
+
+  const fallbackPinned = isEn
+    ? `Honest question: with "${title.slice(0, 48)}", is this real value or just hype? 👇`
+    : `Вопрос для своих: «${title.slice(0, 48)}» — это реальная польза или просто хайп? 👇`;
+
+  const coverWords = title
+    .split(/\s+/)
+    .map((w) => w.replace(/[«»"'.,!?;:()[\]]/g, ""))
+    .filter(Boolean)
+    .slice(0, 4)
+    .join(" ");
+
+  const tiktok_caption = rawTt.length >= 15 ? rawTt : fallbackTt;
+  const instagram_caption = rawIg.length >= 25 ? rawIg : fallbackIg;
+  const pinned_comment = rawPinned.length >= 8 ? rawPinned : fallbackPinned;
+  const cover_text = (rawCover || coverWords || title).toUpperCase().slice(0, 48);
+
+  return {
+    hashtags: mergedHashtags,
+    tiktok_caption,
+    tiktok_hashtags: tiktokHashtags,
+    tiktok_post: `${tiktok_caption}\n\n${tiktokHashtags.join(" ")}`.trim(),
+    instagram_caption,
+    instagram_hashtags: instagramHashtags,
+    instagram_post: `${instagram_caption}\n\n.\n${instagramHashtags.join(" ")}`.trim(),
+    pinned_comment,
+    cover_text,
+  };
+}
+
 async function generateScriptInternal(
   topicTitle: string,
   topicContext: string,
@@ -930,25 +1075,36 @@ async function generateScriptInternal(
   language: "ru" | "en",
   keys: ApiKeysConfig
 ) {
-  const langLabel = language === "ru" ? "Russian (Р СѓСЃСЃРєРёР№)" : "English";
+  const langLabel = language === "ru" ? "Russian (Русский)" : "English";
   const systemPrompt =
-    "You are an expert TikTok & YouTube Shorts scriptwriter. Return ONLY valid JSON.";
-  const prompt = `Create a high-retention vertical video script (5 to 6 scenes, total ~30-40 seconds) about:
+    "You are an expert TikTok & Instagram Reels scriptwriter and social media copywriter. Return ONLY valid JSON.";
+  const prompt = `Create a high-retention vertical video script (5 to 6 scenes, total ~30-40 seconds) AND ready-to-publish TikTok & Instagram Reels captions about:
 Topic: "${topicTitle}"
 Context: "${topicContext}"
 Niche: "${niche}"
-Spoken voiceover language: ${langLabel}.
+Spoken voiceover & caption language: ${langLabel}.
 
 Rules:
 - Scene 1 MUST be a punchy scroll-stopping hook (1-2 short sentences).
 - Each scene has "voice_text" in ${langLabel} (natural spoken words, 10-22 words per scene) and "video_query" STRICTLY IN ENGLISH (2-4 keywords for Pexels stock video search).
 - Include "duration_sec" estimate (4 to 8 seconds).
-- Include viral "video_title" and 5-7 "hashtags" in ${langLabel}.
+- Include viral "video_title", "cover_text" (2-5 bold words for thumbnail), and 5-7 "hashtags".
+- Include "tiktok_caption": 1-2 punchy hook lines + crisp takeaway + comment-bait question/CTA + tasteful emojis. NO hashtags inside the body.
+- Include "tiktok_hashtags": 5-7 relevant TikTok hashtags (mix of niche + broad like #рек or #fyp).
+- Include "instagram_caption": engaging hook + 2-3 short bullet takeaways + save/share CTA + tasteful emojis. NO hashtags inside the body.
+- Include "instagram_hashtags": 8-12 relevant Instagram Reels hashtags.
+- Include "pinned_comment": short engaging question to pin as the first comment.
 
 Return exact JSON object:
 {
-  "video_title": "Catchy post caption/title",
+  "video_title": "Catchy post title",
+  "cover_text": "SHORT BOLD COVER",
   "hashtags": ["#tech", "#ai", "#shorts"],
+  "tiktok_caption": "...",
+  "tiktok_hashtags": ["#fyp", "#tech"],
+  "instagram_caption": "...",
+  "instagram_hashtags": ["#reels", "#tech"],
+  "pinned_comment": "...",
   "scenes": [
     {
       "id": "scene_1",
@@ -960,10 +1116,26 @@ Return exact JSON object:
 }`;
 
   const llmRes = await callLLMWithRouter(keys, prompt, systemPrompt);
+  const rawScript =
+    llmRes.parsed && typeof llmRes.parsed === "object"
+      ? (llmRes.parsed as Record<string, unknown>)
+      : {};
+  const social = normalizeServerSocialCopy(rawScript, topicTitle, language);
   return {
-    script: llmRes.parsed as {
+    script: {
+      ...rawScript,
+      ...social,
+    } as {
       video_title?: string;
       hashtags?: string[];
+      tiktok_caption?: string;
+      tiktok_hashtags?: string[];
+      tiktok_post?: string;
+      instagram_caption?: string;
+      instagram_hashtags?: string[];
+      instagram_post?: string;
+      pinned_comment?: string;
+      cover_text?: string;
       scenes?: QueueScene[];
     },
     providerUsed: llmRes.providerUsed,
@@ -1143,6 +1315,12 @@ async function runQueueWorkerLoop() {
         nextItem.providerUsed = scriptRes.providerUsed;
         nextItem.videoTitle = scriptRes.script.video_title || nextItem.topic;
         nextItem.hashtags = scriptRes.script.hashtags || [];
+        nextItem.tiktokCaption = scriptRes.script.tiktok_caption;
+        nextItem.tiktokHashtags = scriptRes.script.tiktok_hashtags;
+        nextItem.instagramCaption = scriptRes.script.instagram_caption;
+        nextItem.instagramHashtags = scriptRes.script.instagram_hashtags;
+        nextItem.pinnedComment = scriptRes.script.pinned_comment;
+        nextItem.coverText = scriptRes.script.cover_text;
         const rawScenes = (scriptRes.script.scenes || []).map((s, idx) => ({
           id: s.id || `scene_${idx + 1}`,
           voice_text: s.voice_text || "",
